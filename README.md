@@ -43,7 +43,7 @@ cargo pry                # development: builds if the code changed, then opens t
 ./app pry                # production: the same binary you deploy
 ```
 
-`cargo pry` passes everything after it to the console, as in `cargo pry -e 'await Users.count()' --json`. It starts in a fraction of a second. `cargo run -- pry` and `laravel pry` work too, but recent Cargo versions write a fresh copy of the binary on every build. On macOS (and wherever an on-access scanner runs) each fresh copy is scanned before it starts, which adds about two seconds to every run. `cargo pry` runs a stable link to the binary that changes only when the build does, so the scan happens once per real rebuild.
+`cargo pry` passes everything after it to the console, as in `cargo pry -e 'await db.users.count()' --json`. It starts in a fraction of a second. `cargo run -- pry` and `laravel pry` work too, but recent Cargo versions write a fresh copy of the binary on every build. On macOS (and wherever an on-access scanner runs) each fresh copy is scanned before it starts, which adds about two seconds to every run. `cargo pry` runs a stable link to the binary that changes only when the build does, so the scan happens once per real rebuild.
 
 Cargo features follow `laravel-rust`'s: `database-sqlite`, `database-mysql`, `database-postgres`, `redis`, `s3`. Enable the database feature that matches your app's driver.
 
@@ -53,10 +53,10 @@ Cargo features follow `laravel-rust`'s: `database-sqlite`, `database-mysql`, `da
 $ laravel pry
 prybox 0.1.0 · Laravel for Rust 0.1.4 · env local · db SQLite, 4 tables · mode normal
 Tables: Books, Users
-pry> const dune = await Books.where("title", "Dune").first()
+pry> const dune = await db.books.where("title", "Dune").first()
 pry> dune.pages
 412
-pry> await Books.where("pages", ">", 300).orderBy("title").select("id", "title").get()
+pry> await db.books.where("pages", ">", 300).orderBy("title").select("id", "title").get()
 ┌────┬─────────┐
 │ id ┆ title   │
 ╞════╪═════════╡
@@ -66,7 +66,7 @@ pry> await Books.where("pages", ">", 300).orderBy("title").select("id", "title")
 (2 rows)
 pry> /ro
 Read-only: writes are refused, and each input's transaction rolls back.
-pry(read-only)> await Books.where("id", 1).delete()
+pry(read-only)> await db.books.where("id", 1).delete()
 ReadOnlyError: deleting from `books` is not allowed in read-only mode
 ```
 
@@ -243,25 +243,25 @@ await events.list()   notifications.list()
 
 ```js
 // One fluent query proxy per table (`books` → Books), discovered from the schema at startup.
-await Books.find(1)
-await Books.where("pages", ">", 300).whereNull("published_at").orderBy("title", "desc").limit(10).get()
-await Books.whereIn("id", [1, 2]).select("id", "title").first()
-await Books.where("pages", ">", 300).orWhere("title", "Dune").get()     // and binds tighter than or, as in SQL
-await Books.where("pages", ">", 300).where(q => q.whereNull("isbn").orWhere("title", "Dune")).get()   // a group
+await db.books.find(1)
+await db.books.where("pages", ">", 300).whereNull("published_at").orderBy("title", "desc").limit(10).get()
+await db.books.whereIn("id", [1, 2]).select("id", "title").first()
+await db.books.where("pages", ">", 300).orWhere("title", "Dune").get()     // and binds tighter than or, as in SQL
+await db.books.where("pages", ">", 300).where(q => q.whereNull("isbn").orWhere("title", "Dune")).get()   // a group
 // Every where has an or twin: orWhereIn, orWhereNull, orWhereBetween, orWhereLike, ...
-await Books.count()   .exists()   .pluck("title")   .sum("pages")   .toSql()
-await Books.create({ user_id: 1, title: "Dune" })   // returns the stored row, timestamps filled in
-await Books.where("id", 1).update({ title: "Dune" })   .delete()   .increment("pages", 5)
-await Books.updateAll({ ... })   .deleteAll()     // explicit, because update()/delete() need a where
+await db.books.count()   .exists()   .pluck("title")   .sum("pages")   .toSql()
+await db.books.create({ user_id: 1, title: "Dune" })   // returns the stored row, timestamps filled in
+await db.books.where("id", 1).update({ title: "Dune" })   .delete()   .increment("pages", 5)
+await db.books.updateAll({ ... })   .deleteAll()     // explicit, because update()/delete() need a where
 db.table("books")                                  // the same query, by table name
 
 // Joins, groups, and aggregates, on the query builder's own join / group_by / having
-await Books.join("users as u", "u.id", "books.user_id")          // also leftJoin, rightJoin, crossJoin
+await db.books.join("users as u", "u.id", "books.user_id")          // also leftJoin, rightJoin, crossJoin
   .groupBy("u.name")
   .select("u.name as author", db.count("books.id").as("books"), db.sum("pages").as("pages"))
   .having("books", ">", 1)                                        // or having(db.count(), ">", 1), orHaving
   .orderBy("books", "desc").get()
-await Books.select("user_id").distinct().count()
+await db.books.select("user_id").distinct().count()
 // Raw fragments, as written (no bindings; use db.query for SQL with values): selectRaw, whereRaw,
 // orWhereRaw, orderByRaw, havingRaw
 await User.withCount("books").get()                // each user gets books_count, through with_count
@@ -297,9 +297,9 @@ await config("app.env")   routes()   crypt.encrypt(v)   crypt.decrypt(p)   hash.
 await storage.get("a.txt")   storage.disk("s3").put("a.txt", "hi")   http.get(url)   http.post(url, body)
 await redis.command("GET", "key")                 // with the `redis` feature
 table(rows)   console.log(...)   console.table(rows)   dump(value)   sleep(ms)
-await timeit(() => Books.count(), 10)          // { runs, avgMs, minMs, maxMs, result }
+await timeit(() => db.books.count(), 10)          // { runs, avgMs, minMs, maxMs, result }
 _   _e                                         // the last result, the last error
-Books.count()                                  // a promise left as the last value is awaited for you
+db.books.count()                                  // a promise left as the last value is awaited for you
 await prybox.models()   prybox.functions()   prybox.tables()   prybox.mode()   // what the app offers
 ```
 
@@ -308,7 +308,7 @@ Every value is bound as a query parameter, and every column name is checked agai
 ## Production and agents
 
 ```shell
-./app pry -e 'await Users.where("email", "taylor@example.com").first()' --json --read-only --timeout 10
+./app pry -e 'await db.users.where("email", "taylor@example.com").first()' --json --read-only --timeout 10
 echo 'await db.query("select count(*) as n from jobs")' | ./app pry --json --read-only
 ./app pry scripts/backfill.js --dry-run          # see what it would change, then roll it back
 ```

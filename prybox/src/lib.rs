@@ -13,7 +13,7 @@
 //!     });
 //! ```
 //!
-//! Then run `./app pry` for the REPL, or `./app pry -e 'await Books.count()' --json --read-only`
+//! Then run `./app pry` for the REPL, or `./app pry -e 'await db.books.count()' --json --read-only`
 //! from a script or an agent. See the README for the full tour.
 //!
 //! The crate is layered so each part can be reused on its own:

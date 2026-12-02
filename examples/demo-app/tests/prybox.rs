@@ -43,7 +43,7 @@ async fn seed(app: &Application) {
         r#"
         const taylor = await User.create({ name: "Taylor", email: "taylor@example.com", password: "secret" });
         const abigail = await User.create({ name: "Abigail", email: "abigail@example.com", password: "secret", is_admin: true });
-        await Books.insert([
+        await db.books.insert([
             { user_id: taylor.id, title: "Dune", pages: 412, isbn: "978-0441013593" },
             { user_id: taylor.id, title: "Emma", pages: 300 },
             { user_id: abigail.id, title: "Ulysses", pages: 730 },
@@ -54,7 +54,7 @@ async fn seed(app: &Application) {
 }
 
 async fn book_titles(app: &Application) -> Json {
-    eval(app, r#"await Books.orderBy("id").pluck("title")"#).await
+    eval(app, r#"await db.books.orderBy("id").pluck("title")"#).await
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -133,38 +133,38 @@ async fn top_level_await_returns_values(app: Application) {
 async fn table_proxies_query_fluently(app: Application) {
     seed(&app).await;
 
-    assert_eq!(eval(&app, "await Books.count()").await, json!(3));
-    assert_eq!(eval(&app, r#"await Books.where("pages", ">", 350).count()"#).await, json!(2));
-    assert_eq!(eval(&app, r#"(await Books.where("title", "Emma").first()).pages"#).await, json!(300));
-    assert_eq!(eval(&app, r#"await Books.where({ title: "Dune", pages: 412 }).exists()"#).await, json!(true));
-    assert_eq!(eval(&app, r#"await Books.where("title", "Nope").first()"#).await, Json::Null);
+    assert_eq!(eval(&app, "await db.books.count()").await, json!(3));
+    assert_eq!(eval(&app, r#"await db.books.where("pages", ">", 350).count()"#).await, json!(2));
+    assert_eq!(eval(&app, r#"(await db.books.where("title", "Emma").first()).pages"#).await, json!(300));
+    assert_eq!(eval(&app, r#"await db.books.where({ title: "Dune", pages: 412 }).exists()"#).await, json!(true));
+    assert_eq!(eval(&app, r#"await db.books.where("title", "Nope").first()"#).await, Json::Null);
     assert_eq!(
-        eval(&app, r#"await Books.orderBy("pages", "desc").limit(2).pluck("title")"#).await,
+        eval(&app, r#"await db.books.orderBy("pages", "desc").limit(2).pluck("title")"#).await,
         json!(["Ulysses", "Dune"])
     );
-    assert_eq!(eval(&app, r#"await Books.orderBy("id").offset(1).limit(1).pluck("title")"#).await, json!(["Emma"]));
-    assert_eq!(eval(&app, r#"await Books.whereIn("title", ["Dune", "Emma"]).count()"#).await, json!(2));
-    assert_eq!(eval(&app, r#"await Books.whereIn("title", []).get()"#).await, json!([]));
-    assert_eq!(eval(&app, r#"await Books.whereNotIn("title", ["Dune"]).count()"#).await, json!(2));
-    assert_eq!(eval(&app, r#"await Books.whereNull("isbn").count()"#).await, json!(2));
-    assert_eq!(eval(&app, r#"await Books.whereNotNull("isbn").pluck("title")"#).await, json!(["Dune"]));
-    assert_eq!(eval(&app, r#"await Books.where("isbn", null).count()"#).await, json!(2));
-    assert_eq!(eval(&app, r#"await Books.whereBetween("pages", [300, 500]).count()"#).await, json!(2));
-    assert_eq!(eval(&app, r#"await Books.whereLike("title", "%ss%").pluck("title")"#).await, json!(["Ulysses"]));
-    assert_eq!(eval(&app, r#"await Books.sum("pages")"#).await, json!(1442));
-    assert_eq!(eval(&app, r#"await Books.max("pages")"#).await, json!(730));
+    assert_eq!(eval(&app, r#"await db.books.orderBy("id").offset(1).limit(1).pluck("title")"#).await, json!(["Emma"]));
+    assert_eq!(eval(&app, r#"await db.books.whereIn("title", ["Dune", "Emma"]).count()"#).await, json!(2));
+    assert_eq!(eval(&app, r#"await db.books.whereIn("title", []).get()"#).await, json!([]));
+    assert_eq!(eval(&app, r#"await db.books.whereNotIn("title", ["Dune"]).count()"#).await, json!(2));
+    assert_eq!(eval(&app, r#"await db.books.whereNull("isbn").count()"#).await, json!(2));
+    assert_eq!(eval(&app, r#"await db.books.whereNotNull("isbn").pluck("title")"#).await, json!(["Dune"]));
+    assert_eq!(eval(&app, r#"await db.books.where("isbn", null).count()"#).await, json!(2));
+    assert_eq!(eval(&app, r#"await db.books.whereBetween("pages", [300, 500]).count()"#).await, json!(2));
+    assert_eq!(eval(&app, r#"await db.books.whereLike("title", "%ss%").pluck("title")"#).await, json!(["Ulysses"]));
+    assert_eq!(eval(&app, r#"await db.books.sum("pages")"#).await, json!(1442));
+    assert_eq!(eval(&app, r#"await db.books.max("pages")"#).await, json!(730));
 
-    let row = eval(&app, r#"await Books.select("id", "title").where("title", "Dune").first()"#).await;
+    let row = eval(&app, r#"await db.books.select("id", "title").where("title", "Dune").first()"#).await;
     assert_eq!(row.as_object().unwrap().keys().collect::<Vec<_>>(), ["id", "title"]);
 
-    let id = eval(&app, r#"(await Books.where("title", "Dune").first()).id"#).await;
-    assert_eq!(eval(&app, &format!("(await Books.find({id})).title")).await, json!("Dune"));
-    assert_eq!(eval(&app, "await Books.find(999999)").await, Json::Null);
+    let id = eval(&app, r#"(await db.books.where("title", "Dune").first()).id"#).await;
+    assert_eq!(eval(&app, &format!("(await db.books.find({id})).title")).await, json!("Dune"));
+    assert_eq!(eval(&app, "await db.books.find(999999)").await, Json::Null);
     assert_eq!(eval(&app, "await db.table('books').where('pages', '<', 400).pluck('title')").await, json!(["Emma"]));
 
     // A query is immutable, so a base query can be reused...
     assert_eq!(
-        eval(&app, r#"const big = Books.where("pages", ">", 350); [await big.count(), await big.where("title", "Dune").count()]"#).await,
+        eval(&app, r#"const big = db.books.where("pages", ">", 350); [await big.count(), await big.where("title", "Dune").count()]"#).await,
         json!([2, 1])
     );
 }
@@ -173,30 +173,30 @@ async fn table_proxies_query_fluently(app: Application) {
 async fn table_proxies_write_with_timestamps_and_guards(app: Application) {
     seed(&app).await;
 
-    let created = eval(&app, r#"await Books.create({ user_id: (await Users.first()).id, title: "Middlemarch" })"#).await;
+    let created = eval(&app, r#"await db.books.create({ user_id: (await db.users.first()).id, title: "Middlemarch" })"#).await;
     assert!(created["id"].is_i64(), "create returns the stored row: {created}");
     assert_eq!(created["pages"], json!(0), "with the database's defaults");
     assert!(created["created_at"].is_string(), "and timestamps filled in");
 
-    assert_eq!(eval(&app, r#"await Books.where("title", "Middlemarch").update({ pages: 880 })"#).await, json!(1));
-    assert_eq!(eval(&app, r#"(await Books.where("title", "Middlemarch").first()).pages"#).await, json!(880));
-    assert_eq!(eval(&app, r#"await Books.where("title", "Middlemarch").increment("pages", 20)"#).await, json!(1));
-    assert_eq!(eval(&app, r#"await Books.where("title", "Middlemarch").value("pages")"#).await, json!(900));
-    assert_eq!(eval(&app, r#"await Books.where("title", "Middlemarch").delete()"#).await, json!(1));
-    assert_eq!(eval(&app, "await Books.count()").await, json!(3));
+    assert_eq!(eval(&app, r#"await db.books.where("title", "Middlemarch").update({ pages: 880 })"#).await, json!(1));
+    assert_eq!(eval(&app, r#"(await db.books.where("title", "Middlemarch").first()).pages"#).await, json!(880));
+    assert_eq!(eval(&app, r#"await db.books.where("title", "Middlemarch").increment("pages", 20)"#).await, json!(1));
+    assert_eq!(eval(&app, r#"await db.books.where("title", "Middlemarch").value("pages")"#).await, json!(900));
+    assert_eq!(eval(&app, r#"await db.books.where("title", "Middlemarch").delete()"#).await, json!(1));
+    assert_eq!(eval(&app, "await db.books.count()").await, json!(3));
 
     // Updating or deleting every row needs an explicit opt-in...
-    let (code, report) = pry_json(&app, r#"await Books.update({ pages: 1 })"#, &[]).await;
+    let (code, report) = pry_json(&app, r#"await db.books.update({ pages: 1 })"#, &[]).await;
     assert_eq!(code, 1);
     assert!(report["error"]["message"].as_str().unwrap().contains("updateAll"));
-    let (code, _) = pry_json(&app, "await Books.delete()", &[]).await;
+    let (code, _) = pry_json(&app, "await db.books.delete()", &[]).await;
     assert_eq!(code, 1);
-    assert_eq!(eval(&app, "await Books.updateAll({ pages: 1 })").await, json!(3));
+    assert_eq!(eval(&app, "await db.books.updateAll({ pages: 1 })").await, json!(3));
 }
 
 #[laravel::test(app = app::testing::create)]
 async fn unknown_tables_and_columns_get_helpful_errors(app: Application) {
-    let (code, report) = pry_json(&app, r#"await Books.where("titel", "Dune").get()"#, &[]).await;
+    let (code, report) = pry_json(&app, r#"await db.books.where("titel", "Dune").get()"#, &[]).await;
     assert_eq!(code, 1);
     let message = report["error"]["message"].as_str().unwrap();
     assert!(message.contains("no column `titel`") && message.contains("did you mean `title`"), "{message}");
@@ -215,27 +215,27 @@ async fn values_are_bound_as_parameters(app: Application) {
     seed(&app).await;
 
     // A classic injection payload is just a value that matches nothing...
-    assert_eq!(eval(&app, r#"await Books.where("title", "x' OR '1'='1").count()"#).await, json!(0));
+    assert_eq!(eval(&app, r#"await db.books.where("title", "x' OR '1'='1").count()"#).await, json!(0));
     assert_eq!(eval(&app, r#"await db.query("select * from books where title = ?", ["x' OR '1'='1"])"#).await, json!([]));
     assert_eq!(eval(&app, r#"await db.scalar("select count(*) from books where pages > ?", [350])"#).await, json!(2));
 
     // ...and is stored verbatim when written...
-    eval(&app, r#"await Books.where("title", "Emma").update({ title: "Robert'); DROP TABLE books;--" })"#).await;
-    assert_eq!(eval(&app, "await Books.count()").await, json!(3), "the table survives");
+    eval(&app, r#"await db.books.where("title", "Emma").update({ title: "Robert'); DROP TABLE books;--" })"#).await;
+    assert_eq!(eval(&app, "await db.books.count()").await, json!(3), "the table survives");
     assert_eq!(
-        eval(&app, r#"await Books.where("title", "Robert'); DROP TABLE books;--").count()"#).await,
+        eval(&app, r#"await db.books.where("title", "Robert'); DROP TABLE books;--").count()"#).await,
         json!(1)
     );
 
     // Column names can't smuggle SQL either: they must name a real column...
-    let (code, _) = pry_json(&app, r#"await Books.where("title = 'x' OR 1=1 --", 1).count()"#, &[]).await;
+    let (code, _) = pry_json(&app, r#"await db.books.where("title = 'x' OR 1=1 --", 1).count()"#, &[]).await;
     assert_eq!(code, 1);
-    let (code, _) = pry_json(&app, r#"await Books.orderBy("id; DROP TABLE books").get()"#, &[]).await;
+    let (code, _) = pry_json(&app, r#"await db.books.orderBy("id; DROP TABLE books").get()"#, &[]).await;
     assert_eq!(code, 1);
-    assert_eq!(eval(&app, "await Books.count()").await, json!(3));
+    assert_eq!(eval(&app, "await db.books.count()").await, json!(3));
 
     // ...and identifiers are quoted in the generated SQL...
-    let sql = eval(&app, r#"await Books.where("title", "Dune").orderBy("id").limit(1).toSql()"#).await;
+    let sql = eval(&app, r#"await db.books.where("title", "Dune").orderBy("id").limit(1).toSql()"#).await;
     let text = sql["sql"].as_str().unwrap();
     assert!((text.contains('?') || text.contains("$1")) && !text.contains("Dune"), "the value is a placeholder: {text}");
 }
@@ -250,16 +250,16 @@ async fn read_only_refuses_writes_and_nothing_persists(app: Application) {
     let before = book_titles(&app).await;
 
     // Reads work...
-    let (code, report) = pry_json(&app, "await Books.count()", &["--read-only"]).await;
+    let (code, report) = pry_json(&app, "await db.books.count()", &["--read-only"]).await;
     assert_eq!(code, 0);
     assert_eq!(report["result"], json!(3));
     assert_eq!(report["mode"], json!("read-only"));
 
     // Every kind of write is refused with exit code 3...
     for script in [
-        r#"await Books.where("title", "Dune").update({ title: "Changed" })"#,
-        r#"await Books.insert({ user_id: 1, title: "New" })"#,
-        r#"await Books.where("title", "Dune").delete()"#,
+        r#"await db.books.where("title", "Dune").update({ title: "Changed" })"#,
+        r#"await db.books.insert({ user_id: 1, title: "New" })"#,
+        r#"await db.books.where("title", "Dune").delete()"#,
         r#"await db.execute("update books set title = 'Changed'")"#,
         r#"await db.query("delete from books returning *")"#,
         r#"await db.query("update books set title = 'Changed'")"#,
@@ -276,7 +276,7 @@ async fn read_only_refuses_writes_and_nothing_persists(app: Application) {
     // Even a script that catches the refusal and carries on leaves no trace...
     let (code, _) = pry_json(
         &app,
-        r#"try { await Books.where("title", "Dune").update({ title: "Sneaky" }) } catch (e) {} await Books.count()"#,
+        r#"try { await db.books.where("title", "Dune").update({ title: "Sneaky" }) } catch (e) {} await db.books.count()"#,
         &["--read-only"],
     )
     .await;
@@ -298,10 +298,10 @@ async fn dry_run_shows_writes_then_rolls_them_back(app: Application) {
     let (code, report) = pry_json(
         &app,
         r#"
-        await Books.where("title", "Dune").update({ title: "Dune (dry run)" });
-        await Books.insert({ user_id: (await Users.first()).id, title: "Draft" });
+        await db.books.where("title", "Dune").update({ title: "Dune (dry run)" });
+        await db.books.insert({ user_id: (await db.users.first()).id, title: "Draft" });
         await queue.dispatch("ReindexBook", { book_id: 1 });
-        [await Books.count(), (await Books.orderBy("id").first()).title]
+        [await db.books.count(), (await db.books.orderBy("id").first()).title]
         "#,
         &["--dry-run"],
     )
@@ -324,19 +324,19 @@ async fn read_only_sessions_roll_back_every_turn(app: Application) {
     seed(&app).await;
     let session = Session::start(&app, SessionOptions { mode: Mode::DryRun, ..SessionOptions::default() }).await.unwrap();
 
-    let deleted = session.eval(r#"await Books.where("title", "Ulysses").delete()"#).await;
+    let deleted = session.eval(r#"await db.books.where("title", "Ulysses").delete()"#).await;
     assert_eq!(deleted.result.unwrap(), Output::Value(json!(1)));
-    let count = session.eval("await Books.count()").await;
+    let count = session.eval("await db.books.count()").await;
     assert_eq!(count.result.unwrap(), Output::Value(json!(3)), "the next turn starts from the rolled-back data");
 
     // Toggling modes, as /ro does...
     session.set_mode(Mode::ReadOnly);
-    let refused = session.eval(r#"await Books.where("title", "Ulysses").delete()"#).await;
+    let refused = session.eval(r#"await db.books.where("title", "Ulysses").delete()"#).await;
     assert_eq!(refused.result.unwrap_err().name(), "ReadOnlyError");
     session.set_mode(Mode::Normal);
-    let deleted = session.eval(r#"await Books.where("title", "Ulysses").delete()"#).await;
+    let deleted = session.eval(r#"await db.books.where("title", "Ulysses").delete()"#).await;
     assert_eq!(deleted.result.unwrap(), Output::Value(json!(1)));
-    assert_eq!(session.eval("await Books.count()").await.result.unwrap(), Output::Value(json!(2)));
+    assert_eq!(session.eval("await db.books.count()").await.result.unwrap(), Output::Value(json!(2)));
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -366,7 +366,7 @@ async fn a_timed_out_write_rolls_back(app: Application) {
     let before = book_titles(&app).await;
     let (code, _) = pry_json(
         &app,
-        r#"await db.transaction(async () => { await Books.where("title", "Dune").update({ title: "Half done" }); await sleep(10000) })"#,
+        r#"await db.transaction(async () => { await db.books.where("title", "Dune").update({ title: "Half done" }); await sleep(10000) })"#,
         &["--timeout", "0.3"],
     )
     .await;
@@ -387,9 +387,9 @@ async fn repl_sessions_keep_variables_across_turns(app: Application) {
 
     let value = |evaluation: prybox::Evaluation| evaluation.result.unwrap().to_json();
 
-    assert_eq!(value(session.eval("let count = await Books.count()").await), Json::Null);
+    assert_eq!(value(session.eval("let count = await db.books.count()").await), Json::Null);
     assert_eq!(value(session.eval("count * 2").await), json!(6));
-    assert_eq!(value(session.eval("const dune = await Books.where('title', 'Dune').first()").await), Json::Null);
+    assert_eq!(value(session.eval("const dune = await db.books.where('title', 'Dune').first()").await), Json::Null);
     assert_eq!(value(session.eval("dune.pages").await), json!(412));
     assert_eq!(value(session.eval("function double(n) { return n * 2 }").await), Json::Null);
     assert_eq!(value(session.eval("double(dune.pages)").await), json!(824));
@@ -411,7 +411,7 @@ async fn repl_sessions_keep_variables_across_turns(app: Application) {
 async fn table_renders_rows(app: Application) {
     seed(&app).await;
     let session = Session::start(&app, SessionOptions::default()).await.unwrap();
-    let output = session.eval("table(await Books.select('title', 'pages').orderBy('id').get())").await.result.unwrap();
+    let output = session.eval("table(await db.books.select('title', 'pages').orderBy('id').get())").await.result.unwrap();
     let Output::Table { rows, .. } = &output else { panic!("expected a table, got {output:?}") };
     assert_eq!(rows[0], json!({ "title": "Dune", "pages": 412 }));
 
@@ -432,7 +432,7 @@ async fn one_script_queries_forgets_the_cache_and_dispatches_a_job(app: Applicat
         &app,
         r#"
         const before = await cache.get("books:count");
-        const dune = await Books.where("title", "Dune").first();
+        const dune = await db.books.where("title", "Dune").first();
         const forgot = await cache.forget("books:count");
         const job = await queue.dispatch("ReindexBook", { book_id: dune.id });
         await queue.dispatchSync("reindex-book", { book_id: dune.id });
@@ -442,7 +442,7 @@ async fn one_script_queries_forgets_the_cache_and_dispatches_a_job(app: Applicat
             after: await cache.get("books:count", "missing"),
             queued: job.job,
             jobs: await db.scalar("select count(*) from jobs"),
-            reindexed: (await Books.find(dune.id)).reindex_count,
+            reindexed: (await db.books.find(dune.id)).reindex_count,
         })
         "#,
     )
@@ -477,23 +477,23 @@ async fn raw_queries_and_transactions(app: Application) {
     assert_eq!(result["rowsAffected"], json!(2));
 
     // A transaction that throws rolls back; one that returns commits...
-    let (code, _) = pry_json(&app, r#"await db.transaction(async () => { await Books.updateAll({ pages: 0 }); throw new Error("abort") })"#, &[]).await;
+    let (code, _) = pry_json(&app, r#"await db.transaction(async () => { await db.books.updateAll({ pages: 0 }); throw new Error("abort") })"#, &[]).await;
     assert_eq!(code, 1);
-    assert_eq!(eval(&app, "await Books.where('pages', 0).count()").await, json!(0));
-    assert_eq!(eval(&app, r#"await db.transaction(async () => Books.where("title", "Emma").update({ pages: 1 }))"#).await, json!(1));
-    assert_eq!(eval(&app, r#"await Books.where("title", "Emma").value("pages")"#).await, json!(1));
+    assert_eq!(eval(&app, "await db.books.where('pages', 0).count()").await, json!(0));
+    assert_eq!(eval(&app, r#"await db.transaction(async () => db.books.where("title", "Emma").update({ pages: 1 }))"#).await, json!(1));
+    assert_eq!(eval(&app, r#"await db.books.where("title", "Emma").value("pages")"#).await, json!(1));
 
     // Nested transactions are savepoints...
     let nested = eval(
         &app,
         r#"
         await db.transaction(async () => {
-            await Books.where("title", "Emma").update({ pages: 2 });
+            await db.books.where("title", "Emma").update({ pages: 2 });
             try {
-                await db.transaction(async () => { await Books.where("title", "Emma").update({ pages: 3 }); throw new Error("inner") });
+                await db.transaction(async () => { await db.books.where("title", "Emma").update({ pages: 3 }); throw new Error("inner") });
             } catch (e) {}
         });
-        await Books.where("title", "Emma").value("pages")
+        await db.books.where("title", "Emma").value("pages")
         "#,
     )
     .await;
@@ -533,9 +533,9 @@ async fn config_routes_artisan_crypt_and_hash(app: Application) {
 #[laravel::test(app = app::testing::create)]
 async fn custom_functions_receive_the_app_and_arguments(app: Application) {
     seed(&app).await;
-    let id = eval(&app, r#"(await Books.where("title", "Emma").first()).id"#).await;
+    let id = eval(&app, r#"(await db.books.where("title", "Emma").first()).id"#).await;
     assert_eq!(eval(&app, &format!("await reparseBook({id})")).await, json!({ "reparsed": id }));
-    assert_eq!(eval(&app, &format!("await fns.reparseBook({id}); (await Books.find({id})).pages")).await, json!(302));
+    assert_eq!(eval(&app, &format!("await fns.reparseBook({id}); (await db.books.find({id})).pages")).await, json!(302));
     assert_eq!(eval(&app, "await bookStats()").await, json!({ "books": 3 }));
 }
 
@@ -585,7 +585,7 @@ async fn the_audit_hook_sees_every_evaluation() {
         })
         .create();
 
-    let (code, _) = pry_json(&app, "await Books.count()", &["--read-only"]).await;
+    let (code, _) = pry_json(&app, "await db.books.count()", &["--read-only"]).await;
     assert_eq!(code, 0);
     let (code, _) = pry_json(&app, "throw new Error('audited')", &[]).await;
     assert_eq!(code, 1);
@@ -593,7 +593,7 @@ async fn the_audit_hook_sees_every_evaluation() {
     let events = events.lock().unwrap();
     let phases: Vec<AuditPhase> = events.iter().map(|event| event.phase).collect();
     assert_eq!(phases, [AuditPhase::Started, AuditPhase::Finished, AuditPhase::Started, AuditPhase::Finished]);
-    assert_eq!(events[0].source, "await Books.count()");
+    assert_eq!(events[0].source, "await db.books.count()");
     assert_eq!(events[0].mode, Mode::ReadOnly);
     assert_eq!(events[0].origin, "execute");
     assert!(events[1].duration.is_some() && events[1].error.is_none());
@@ -608,7 +608,7 @@ async fn sessions_can_default_to_read_only() {
         })
         .create();
 
-    let (code, report) = pry_json(&app, "await Books.insert({ user_id: 1, title: 'x' })", &[]).await;
+    let (code, report) = pry_json(&app, "await db.books.insert({ user_id: 1, title: 'x' })", &[]).await;
     assert_eq!(code, 3, "sessions start read-only: {report}");
     assert_eq!(report["mode"], json!("read-only"));
 
@@ -634,7 +634,7 @@ async fn underscore_holds_the_last_result_and_error(app: Application) {
     let session = Session::start(&app, SessionOptions { relax_declarations: true, ..SessionOptions::default() }).await.unwrap();
     let value = |evaluation: prybox::Evaluation| evaluation.result.unwrap().to_json();
 
-    value(session.eval("await Books.count()").await);
+    value(session.eval("await db.books.count()").await);
     assert_eq!(value(session.eval("_ * 10").await), json!(30), "`_` is the last result");
     assert_eq!(value(session.eval("_ + 1").await), json!(31), "...and follows each result");
 
@@ -645,7 +645,7 @@ async fn underscore_holds_the_last_result_and_error(app: Application) {
     assert_eq!(value(session.eval("_e.name").await), json!("TypeError"), "`_e` is the last error");
 
     // Framework errors count too...
-    assert!(session.eval("await Books.where('titel', 1).get()").await.result.is_err());
+    assert!(session.eval("await db.books.where('titel', 1).get()").await.result.is_err());
     assert!(value(session.eval("_e.message").await).as_str().unwrap().contains("did you mean"));
     let (_, message, _) = session.last_error().await.unwrap();
     assert!(message.contains("titel"));
@@ -659,7 +659,7 @@ async fn underscore_holds_the_last_result_and_error(app: Application) {
 #[laravel::test(app = app::testing::create)]
 async fn timeit_measures_functions(app: Application) {
     seed(&app).await;
-    let report = eval(&app, "await timeit(() => Books.count(), 5)").await;
+    let report = eval(&app, "await timeit(() => db.books.count(), 5)").await;
     assert_eq!(report["runs"], json!(5));
     assert_eq!(report["result"], json!(3));
     assert!(report["avgMs"].as_f64().unwrap() >= 0.0);
@@ -719,10 +719,10 @@ async fn model_creates_hash_passwords_and_hide_them(app: Application) {
     assert_eq!(eval(&app, &format!("await hash.check('n3w', {changed})")).await, json!(true));
 
     // ...and the table proxy refuses to write it as plain text...
-    let (code, report) = pry_json(&app, r#"await Users.where("email", "ann@example.com").update({ password: "plain" })"#, &[]).await;
+    let (code, report) = pry_json(&app, r#"await db.users.where("email", "ann@example.com").update({ password: "plain" })"#, &[]).await;
     assert_eq!(code, 1);
     assert!(report["error"]["message"].as_str().unwrap().contains("secret column of the `User` model"), "{report}");
-    let (code, _) = pry_json(&app, r#"await Users.insert({ name: "x", email: "x@x.io", password: "plain" })"#, &[]).await;
+    let (code, _) = pry_json(&app, r#"await db.users.insert({ name: "x", email: "x@x.io", password: "plain" })"#, &[]).await;
     assert_eq!(code, 1);
     let (code, _) = pry_json(&app, r#"await User.pluck("password")"#, &[]).await;
     assert_eq!(code, 1, "a model query won't show a secret column");
@@ -967,14 +967,14 @@ async fn the_audit_log_records_each_evaluation() {
         })
         .create();
 
-    pry_json(&app, "await Books.count()", &["--read-only"]).await;
+    pry_json(&app, "await db.books.count()", &["--read-only"]).await;
     pry_json(&app, "throw new Error('audited')", &[]).await;
 
     let lines: Vec<Json> = std::fs::read_to_string(&file).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     let _ = std::fs::remove_file(&file);
     assert_eq!(lines.len(), 4, "a started and a finished line per evaluation: {lines:?}");
     assert_eq!(lines[0]["phase"], json!("started"));
-    assert_eq!(lines[0]["source"], json!("await Books.count()"));
+    assert_eq!(lines[0]["source"], json!("await db.books.count()"));
     assert_eq!(lines[1]["mode"], json!("read-only"));
     assert!(lines[1]["duration_ms"].is_u64());
     assert_eq!(lines[1]["environment"], json!("testing"));
@@ -1073,22 +1073,22 @@ async fn or_where_binds_looser_than_and(app: Application) {
     seed(&app).await;
     // pages > 400 and title = "Dune"  OR  title = "Emma"
     let titles = r#".where("pages", ">", 400).where("title", "Dune").orWhere("title", "Emma").orderBy("id").pluck("title")"#;
-    assert_eq!(eval(&app, &format!("await Books{titles}")).await, json!(["Dune", "Emma"]));
+    assert_eq!(eval(&app, &format!("await db.books{titles}")).await, json!(["Dune", "Emma"]));
     assert_eq!(eval(&app, &format!("await Book{titles}")).await, json!(["Dune", "Emma"]));
 
-    let grouped = r#"await Books.where("pages", ">", 350).where(q => q.where("title", "Dune").orWhere("title", "Emma")).pluck("title")"#;
+    let grouped = r#"await db.books.where("pages", ">", 350).where(q => q.where("title", "Dune").orWhere("title", "Emma")).pluck("title")"#;
     assert_eq!(eval(&app, grouped).await, json!(["Dune"]), "the group keeps its or inside the parentheses");
 
-    let mixed = r#"await Books.whereIn("title", []).orWhereNull("isbn").orWhereBetween("pages", [700, 800]).orderBy("id").pluck("title")"#;
+    let mixed = r#"await db.books.whereIn("title", []).orWhereNull("isbn").orWhereBetween("pages", [700, 800]).orderBy("id").pluck("title")"#;
     assert_eq!(eval(&app, mixed).await, json!(["Emma", "Ulysses"]), "an empty whereIn matches nothing, even beside an or");
-    assert_eq!(eval(&app, r#"await Books.whereNotIn("title", []).count()"#).await, json!(3));
-    assert_eq!(eval(&app, r#"await Books.where(q => q).where("title", "Dune").count()"#).await, json!(1), "an empty group adds nothing");
+    assert_eq!(eval(&app, r#"await db.books.whereNotIn("title", []).count()"#).await, json!(3));
+    assert_eq!(eval(&app, r#"await db.books.where(q => q).where("title", "Dune").count()"#).await, json!(1), "an empty group adds nothing");
     assert_eq!(eval(&app, r#"await Book.where(q => q).orWhere("title", "Dune").count()"#).await, json!(1));
-    let sql = eval(&app, r#"(await Books.whereIn("id", []).toSql()).sql"#).await;
+    let sql = eval(&app, r#"(await db.books.whereIn("id", []).toSql()).sql"#).await;
     assert!(sql.as_str().unwrap().contains("0 = 1"), "laravel's own empty-list SQL: {sql}");
-    assert_eq!(eval(&app, r#"await Books.where("title", "Dune").orWhere({ title: "Emma", pages: 1 }).count()"#).await, json!(1));
+    assert_eq!(eval(&app, r#"await db.books.where("title", "Dune").orWhere({ title: "Emma", pages: 1 }).count()"#).await, json!(1));
 
-    let shown = eval(&app, r#"String(Books.where("pages", ">", 1).orWhere(q => q.whereNull("isbn")))"#).await;
+    let shown = eval(&app, r#"String(db.books.where("pages", ">", 1).orWhere(q => q.whereNull("isbn")))"#).await;
     assert!(shown.as_str().unwrap().contains("pages > 1 or (isbn is null)"), "{shown}");
 }
 
@@ -1117,7 +1117,7 @@ async fn where_has_filters_by_related_rows(app: Application) {
     let (code, report) = pry_json(&app, r#"await User.whereHas("books", q => q.where("nope", 1)).count()"#, &[]).await;
     assert_eq!(code, 1);
     assert!(report["error"]["message"].as_str().unwrap().contains("nope"), "{report}");
-    let (code, _) = pry_json(&app, r#"await Users.whereHas("books").count()"#, &[]).await;
+    let (code, _) = pry_json(&app, r#"await db.users.whereHas("books").count()"#, &[]).await;
     assert_eq!(code, 1, "table proxies have no relations");
 }
 
@@ -1313,10 +1313,10 @@ async fn chunk_by_id_backfills_while_changing_rows(app: Application) {
     assert_eq!(eval(&app, backfill).await, json!([[3, 3, 3, 1], 10]), "updating the filtered column doesn't skip rows");
 
     let delete = r#"
-        await Books.where("pages", "<", 1000).chunkById(2, async (rows) => {
-            await Books.whereIn("id", rows.map(r => r.id)).delete();
+        await db.books.where("pages", "<", 1000).chunkById(2, async (rows) => {
+            await db.books.whereIn("id", rows.map(r => r.id)).delete();
         });
-        await Books.where("pages", "<", 1000).count()
+        await db.books.where("pages", "<", 1000).count()
     "#;
     assert_eq!(eval(&app, delete).await, json!(0), "deleting the page's rows doesn't skip the next page");
 }
@@ -1330,7 +1330,7 @@ async fn pages_stream_records_and_rows(app: Application) {
             ids.push([book.id, typeof book.update]);
         }
         const firstTwo = [];
-        for await (const row of Books.select("id", "title").lazyById(1)) {
+        for await (const row of db.books.select("id", "title").lazyById(1)) {
             firstTwo.push(row.title);
             if (firstTwo.length === 2) break;
         }
@@ -1345,7 +1345,7 @@ async fn pages_stream_records_and_rows(app: Application) {
         json!([true, true, ["Dune", "Emma"], [["Taylor", 2], ["Abigail", 1]], false])
     );
 
-    let (code, report) = pry_json(&app, "await Books.chunk(2, () => {})", &[]).await;
+    let (code, report) = pry_json(&app, "await db.books.chunk(2, () => {})", &[]).await;
     assert_eq!(code, 1);
     assert!(report["error"]["message"].as_str().unwrap().contains("order_by"), "chunk needs an orderBy: {report}");
     let (code, _) = pry_json(&app, "await Book.chunkById(0, () => {})", &[]).await;
@@ -1550,18 +1550,18 @@ async fn table_queries_join_and_group(app: Application) {
     seed(&app).await;
     eval(&app, r#"await User.create({ name: "Reader", email: "reader@example.com", password: "secret" })"#).await;
     let script = r#"
-        const authors = await Books.join("users", "users.id", "books.user_id")
+        const authors = await db.books.join("users", "users.id", "books.user_id")
             .select("books.title", "users.name as author").orderBy("books.id").get();
-        const totals = await Books.join("users as u", "u.id", "books.user_id")
+        const totals = await db.books.join("users as u", "u.id", "books.user_id")
             .groupBy("u.name").select("u.name", db.count("books.id").as("books"), db.sum("pages").as("pages"))
             .orderBy("u.name").get();
-        const prolific = await Books.join("users as u", "u.id", "books.user_id").groupBy("u.name")
+        const prolific = await db.books.join("users as u", "u.id", "books.user_id").groupBy("u.name")
             .select("u.name", db.count().as("books")).having("books", ">", 1).pluck("name");
-        const byAggregate = await Books.groupBy("user_id").select("user_id").having(db.sum("pages"), ">", 700).orHaving(db.count(), ">", 5).count();
-        const readers = await Users.leftJoin("books", "books.user_id", "users.id").whereNull("books.id").pluck("users.name");
-        const raw = await Books.selectRaw("count(*) as total").whereRaw("pages > 350").first();
-        const longest = await Books.orderByRaw("length(title)", "desc").value("title");
-        const owners = await Books.select("user_id").distinct().count();
+        const byAggregate = await db.books.groupBy("user_id").select("user_id").having(db.sum("pages"), ">", 700).orHaving(db.count(), ">", 5).count();
+        const readers = await db.users.leftJoin("books", "books.user_id", "users.id").whereNull("books.id").pluck("users.name");
+        const raw = await db.books.selectRaw("count(*) as total").whereRaw("pages > 350").first();
+        const longest = await db.books.orderByRaw("length(title)", "desc").value("title");
+        const owners = await db.books.select("user_id").distinct().count();
         [authors.map(b => [b.title, b.author]), totals, prolific, byAggregate, readers, raw, longest, owners]
     "#;
     assert_eq!(
@@ -1578,17 +1578,17 @@ async fn table_queries_join_and_group(app: Application) {
         ])
     );
 
-    let sql = eval(&app, r#"(await Books.join("users", "users.id", "books.user_id").groupBy("users.name").toSql()).sql"#).await;
+    let sql = eval(&app, r#"(await db.books.join("users", "users.id", "books.user_id").groupBy("users.name").toSql()).sql"#).await;
     let sql = sql.as_str().unwrap();
     let sql = sql.replace(['`', '"'], "");
     assert!(sql.contains("inner join users on users.id = books.user_id") && sql.contains("group by users.name"), "{sql}");
 
     for (script, expected) in [
-        (r#"await Books.join("users", "users.id", "books.nope").get()"#, "`books` has no column `nope`"),
-        (r#"await Books.join("users", "users.id", "books.user_id").where("u.name", "x").get()"#, "no table `u` in this query"),
-        (r#"await Books.join("users", "users.id", "books.user_id").update({ title: "x" })"#, "joins, groups, and distinct are for reading"),
+        (r#"await db.books.join("users", "users.id", "books.nope").get()"#, "`books` has no column `nope`"),
+        (r#"await db.books.join("users", "users.id", "books.user_id").where("u.name", "x").get()"#, "no table `u` in this query"),
+        (r#"await db.books.join("users", "users.id", "books.user_id").update({ title: "x" })"#, "joins, groups, and distinct are for reading"),
         (r#"await User.join("books", "books.user_id", "users.id").get()"#, "can't join"),
-        (r#"await Books.groupBy("user_id").having("user_id", "~", 1).get()"#, "unsupported operator"),
+        (r#"await db.books.groupBy("user_id").having("user_id", "~", 1).get()"#, "unsupported operator"),
     ] {
         let (code, report) = pry_json(&app, script, &[]).await;
         assert_eq!(code, 1, "{script}");
@@ -1676,7 +1676,7 @@ async fn production_starts_read_only() {
         .create();
     let migrated = app.command_args(["migrate", "--force"]).await;
     assert_eq!(migrated.exit_code(), 0, "{}{}", migrated.output(), migrated.error_output());
-    let (code, report) = pry_json(&app, r#"await Users.insert({ name: "x", email: "x@example.com", password: "x" })"#, &[]).await;
+    let (code, report) = pry_json(&app, r#"await db.users.insert({ name: "x", email: "x@example.com", password: "x" })"#, &[]).await;
     assert_eq!(code, 3, "production starts read-only: {report}");
     assert_eq!(report["mode"], json!("read-only"));
     let (code, report) = pry_json(&app, r#"await User.create({ name: "x", email: "x@example.com", password: "x" }); await User.count()"#, &["--write"]).await;
@@ -1717,7 +1717,7 @@ async fn databases_enforce_the_session_modes(app: Application) {
         eval(&app, "await db.scalar('select count(*) from books')").await;
         let (code, report) = pry_json(&app, "await db.scalar('select count(*) from books')", &["--read-only"]).await;
         assert_eq!(code, 0, "{report}");
-        assert_eq!(eval(&app, r#"await Books.where("title", "Dune").update({ pages: 413 })"#).await, json!(1));
+        assert_eq!(eval(&app, r#"await db.books.where("title", "Dune").update({ pages: 413 })"#).await, json!(1));
     }
 }
 
@@ -1733,9 +1733,9 @@ async fn sessions_keep_their_transactions(app: Application) {
     assert_eq!(code, 3, "{report}");
 
     // A dry run's writes stay rolled back...
-    let (code, _) = pry_json(&app, r#"await Books.where("title", "Dune").update({ pages: 1 }); await db.transaction(async () => { await Books.where("title", "Emma").update({ pages: 1 }); })"#, &["--dry-run"]).await;
+    let (code, _) = pry_json(&app, r#"await db.books.where("title", "Dune").update({ pages: 1 }); await db.transaction(async () => { await db.books.where("title", "Emma").update({ pages: 1 }); })"#, &["--dry-run"]).await;
     assert_eq!(code, 0);
-    assert_eq!(eval(&app, r#"await Books.where("pages", 1).count()"#).await, json!(0));
+    assert_eq!(eval(&app, r#"await db.books.where("pages", 1).count()"#).await, json!(0));
 
     // ...and on MySQL and MariaDB, which commit before DDL, a dry run refuses it.
     let driver = eval(&app, "await db.driver()").await;
@@ -1774,13 +1774,13 @@ async fn large_integers_stay_exact(app: Application) {
 #[laravel::test(app = app::testing::create)]
 async fn json_output_caps_long_lists(app: Application) {
     seed(&app).await;
-    let (code, report) = pry_json(&app, r#"({ books: await Books.orderBy("id").pluck("title"), count: 3 })"#, &["--max-rows", "2"]).await;
+    let (code, report) = pry_json(&app, r#"({ books: await db.books.orderBy("id").pluck("title"), count: 3 })"#, &["--max-rows", "2"]).await;
     assert_eq!(code, 0);
     assert_eq!(report["result"], json!({ "books": ["Dune", "Emma"], "count": 3 }));
     assert_eq!(report["truncated"], json!([{ "path": "result.books", "total": 3, "shown": 2 }]));
     assert!(report["hint"].as_str().unwrap().contains("--max-rows"));
 
-    let (_, report) = pry_json(&app, r#"await Books.pluck("title")"#, &[]).await;
+    let (_, report) = pry_json(&app, r#"await db.books.pluck("title")"#, &[]).await;
     assert!(report.get("truncated").is_none(), "short lists are whole");
     let (_, report) = pry_json(&app, r#"Array.from({ length: 250 }, (_, i) => i)"#, &[]).await;
     assert_eq!(report["result"].as_array().unwrap().len(), prybox::headless::DEFAULT_MAX_ROWS, "{}", report["truncated"]);
@@ -1794,13 +1794,13 @@ async fn sessions_read_table_details_as_scripts_use_them(app: Application) {
     assert!(session.schema().table("books").is_some(), "the tables are known from the start");
     assert!(session.schema().tables.iter().all(|table| !table.loaded), "but not their columns: one query to start");
 
-    let counted = session.eval(r#"await Books.join("users", "users.id", "books.user_id").where("title", "x").count()"#).await;
+    let counted = session.eval(r#"await db.books.join("users", "users.id", "books.user_id").where("title", "x").count()"#).await;
     assert!(counted.result.is_ok(), "{:?}", counted.result.err());
     let schema = session.schema();
     assert!(schema.table("books").unwrap().loaded && schema.table("users").unwrap().loaded, "the query's tables, joined ones too");
     assert!(!schema.table("jobs").unwrap().loaded, "and no others");
 
-    let typo = session.eval(r#"await Books.where("titel", "x").count()"#).await;
+    let typo = session.eval(r#"await db.books.where("titel", "x").count()"#).await;
     assert!(typo.result.unwrap_err().message().contains("did you mean `title`"), "the checks still work");
 
     session.load_schema().await;
@@ -1850,7 +1850,7 @@ fn serve_runs_scripts_in_one_session() {
     let input = [
         r#"{"id": 1, "code": "await User.create({ name: \"Ann\", email: \"ann@example.com\", password: \"x\" }); const n = await User.count(); n"}"#,
         r#"{"id": "two", "code": "n + 1"}"#,
-        r#"{"id": 3, "code": "await Users.where(\"name\", \"Ann\").update({ name: \"Bob\" })", "mode": "read-only"}"#,
+        r#"{"id": 3, "code": "await db.users.where(\"name\", \"Ann\").update({ name: \"Bob\" })", "mode": "read-only"}"#,
         r#"{"id": 4, "code": "await User.count()", "mode": "normal"}"#,
         "not json",
         r#"{"id": 5, "op": "reset"}"#,
@@ -1888,9 +1888,9 @@ fn serve_runs_scripts_in_one_session() {
 #[test]
 fn serve_never_loosens_its_starting_mode() {
     let input = [
-        r#"{"id": 1, "code": "await Users.count()", "mode": "normal"}"#,
-        r#"{"id": 2, "code": "await Users.count()", "mode": "dry-run"}"#,
-        r#"{"id": 3, "code": "await Users.insert({ name: \"x\", email: \"x@example.com\", password: \"x\" })"}"#,
+        r#"{"id": 1, "code": "await db.users.count()", "mode": "normal"}"#,
+        r#"{"id": 2, "code": "await db.users.count()", "mode": "dry-run"}"#,
+        r#"{"id": 3, "code": "await db.users.insert({ name: \"x\", email: \"x@example.com\", password: \"x\" })"}"#,
     ]
     .join("\n");
     let (lines, code) = run_binary("serve-ro", &["pry", "--serve"], &input, &[("APP_ENV", "production")]);
@@ -1934,9 +1934,29 @@ async fn scripts_read_one_consistent_shape(app: Application) {
     seed(&app).await;
     let script = r#"[
         (await db.columns("books")).find(c => c.name === "id").autoIncrement,
-        (await Books.where("id", 1).where("title", "Dune").toSql()).bindings,
-        (await Book.where("title", "Dune").first()).created_at === (await Books.where("title", "Dune").first()).created_at,
+        (await db.books.where("id", 1).where("title", "Dune").toSql()).bindings,
+        (await Book.where("title", "Dune").first()).created_at === (await db.books.where("title", "Dune").first()).created_at,
         (await Book.first()).created_at.endsWith("Z"),
     ]"#;
     assert_eq!(eval(&app, script).await, json!([true, [1, "Dune"], true, true]), "camelCase keys, plain bindings, one date format");
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn tables_live_on_db_and_models_are_the_only_capitalized_globals(app: Application) {
+    seed(&app).await;
+    let script = format!(
+        r#"{CREATE_EVENTS};
+        await db.connection("reporting").events.insert({{ name: "signup" }});
+        [
+            typeof Books, typeof Users, typeof User,
+            await db.books.count(), await db.table("books").count(),
+            String(db.users), await db.connection("reporting").events.count(),
+            typeof db.query, Object.keys(db).includes("books"),
+        ]"#
+    );
+    assert_eq!(
+        eval(&app, &script).await,
+        json!(["undefined", "undefined", "object", 3, 3, "[Query users] (await .get(), .first(), .count(), ...)", 1, "function", true]),
+        "db.books is the raw table, User the model; db's own methods keep their names"
+    );
 }

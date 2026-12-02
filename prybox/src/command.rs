@@ -16,7 +16,7 @@ use crate::guard::Mode;
 #[derive(clap::Parser, Debug, Clone, Default)]
 #[command(
     name = "pry",
-    after_help = "Examples:\n  pry                                     interactive REPL\n  pry -e 'await Books.count()'            run code and print the result\n  pry -e 'await Users.first()' --json --read-only --timeout 10\n  echo 'await db.query(\"select 1\")' | pry --json\n  pry scripts/backfill.js --dry-run\n  pry -i scripts/helpers.js                load helpers, then open the REPL"
+    after_help = "Examples:\n  pry                                     interactive REPL\n  pry -e 'await db.books.count()'            run code and print the result\n  pry -e 'await db.users.first()' --json --read-only --timeout 10\n  echo 'await db.query(\"select 1\")' | pry --json\n  pry scripts/backfill.js --dry-run\n  pry -i scripts/helpers.js                load helpers, then open the REPL"
 )]
 pub struct PryArgs {
     /// A JavaScript file to run instead of opening the REPL.
@@ -55,10 +55,6 @@ pub struct PryArgs {
     /// Keep the REPL's history in PATH instead of ~/.prybox_history.
     #[arg(long, value_name = "PATH")]
     pub history: Option<PathBuf>,
-
-    /// Don't define a global query proxy per table, such as `Books`.
-    #[arg(long)]
-    pub no_proxies: bool,
 
     /// Print everything this app offers scripts, as JSON: models, functions, jobs, events,
     /// notifications, routes, tables, and the session's mode. An agent's first call.
@@ -180,7 +176,6 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
         let options = crate::serve::Options {
             mode,
             timeout,
-            proxies: !args.no_proxies,
             includes,
             max_rows: args.max_rows,
             environment,
@@ -226,7 +221,6 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
                 timeout,
                 json: args.json || args.describe,
                 origin,
-                proxies: !args.no_proxies,
                 includes,
                 max_rows: if args.describe { 0 } else { args.max_rows },
             };
@@ -234,7 +228,7 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
         }
         Script::Interactive => {
             let history = args.history.or_else(|| config.history_file.clone());
-            let options = crate::repl::Options { mode, timeout, history, environment, proxies: !args.no_proxies, includes };
+            let options = crate::repl::Options { mode, timeout, history, environment, includes };
             crate::repl::run(app, options).await
         }
     }

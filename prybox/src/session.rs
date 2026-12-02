@@ -36,8 +36,6 @@ pub struct SessionOptions {
     pub origin: String,
     /// Where `console.log` and friends go.
     pub log_sink: LogSink,
-    /// Define a global query proxy per table, such as `Books`, when the configuration allows.
-    pub table_proxies: bool,
 }
 
 impl std::fmt::Debug for SessionOptions {
@@ -59,7 +57,6 @@ impl Default for SessionOptions {
             relax_declarations: false,
             origin: "execute".into(),
             log_sink: Arc::new(|_, _| {}),
-            table_proxies: true,
         }
     }
 }
@@ -422,7 +419,6 @@ pub struct Session {
     mode: Mutex<Mode>,
     settings: Mutex<EvalSettings>,
     origin: String,
-    table_proxies: bool,
 }
 
 impl std::fmt::Debug for Session {
@@ -514,7 +510,6 @@ impl Session {
             mode: Mutex::new(options.mode),
             settings: Mutex::new(EvalSettings { timeout: options.timeout, relax_declarations: options.relax_declarations }),
             origin: options.origin,
-            table_proxies: options.table_proxies && config.table_proxies,
         };
 
         session.install_globals().await?;
@@ -566,7 +561,7 @@ impl Session {
                 .map_err(|error| laravel::Error::msg(error.to_string()))?;
         }
 
-        if self.table_proxies {
+        {
             let names = self.schema().table_names();
             let installed = self
                 .engine

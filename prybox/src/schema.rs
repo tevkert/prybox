@@ -3,7 +3,7 @@
 //!
 //! prybox reads the schema with Laravel's own inspector (`AnyConnection::schema()`), which queries
 //! `sqlite_master`/`pragma_table_info` on SQLite, `information_schema` on MySQL and MariaDB, and
-//! `pg_catalog` on PostgreSQL. The schema powers the table proxies (`Books`), checks column names
+//! `pg_catalog` on PostgreSQL. The schema powers the table queries (`db.books`), checks column names
 //! before a query runs, binds parameters with the right types, and feeds tab completion.
 
 use serde::Serialize;
@@ -31,7 +31,7 @@ pub struct ColumnInfo {
 pub struct TableInfo {
     /// The table's name.
     pub name: String,
-    /// The global name of the table's query proxy, such as `Books`, when one was installed.
+    /// Where scripts find the table's query, such as `db.books`, when it was installed.
     pub proxy: Option<String>,
     /// The columns, in table order.
     pub columns: Vec<ColumnInfo>,

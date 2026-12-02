@@ -26,7 +26,7 @@ Usage: cargo pry [LAUNCHER OPTIONS] [PRY ARGUMENTS]...
 
 Everything after the launcher options goes to the console command, so these all work:
   cargo pry
-  cargo pry -e 'await Users.count()' --json --read-only
+  cargo pry -e 'await db.users.count()' --json --read-only
   cargo pry scripts/backfill.js --dry-run
 
 Launcher options (they must come first):

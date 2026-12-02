@@ -393,7 +393,7 @@ pub fn relax_top_level_declarations(source: &str) -> String {
 ///
 /// ```js
 /// await queue.dispatchSync("ReindexBook", { book_id: 1 })
-/// (await Books.find(1)).reindex_count
+/// (await db.books.find(1)).reindex_count
 /// ```
 ///
 /// would call the first line's result as a function. A REPL user means two statements, so the
@@ -471,7 +471,7 @@ fn declares_binding(source: &str, tokens: &[Token], keyword: &Token) -> bool {
         })
 }
 
-/// The identifier chain that ends at `position`, such as `Books.where` in `await Books.where`.
+/// The identifier chain that ends at `position`, such as `db.books.where` in `await db.books.where`.
 ///
 /// The REPL's completer uses it to decide what to suggest.
 #[must_use]

@@ -2,7 +2,7 @@
 //!
 //! Each binding takes JSON arguments, checks the session's mode with [`guard::check`], runs
 //! against the application, and returns JSON. The JavaScript API in `engine/prelude.js` wraps
-//! them in friendly globals such as `db`, `cache`, and `Books`.
+//! them in friendly globals such as `db`, `cache`, and `User`.
 
 #[cfg(feature = "database")]
 pub(crate) mod db;

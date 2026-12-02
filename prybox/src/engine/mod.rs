@@ -411,7 +411,7 @@ impl Engine {
             let promise: Promise = ctx.eval_with_options(source, options).catch(&ctx).map_err(|error| remember_error(&prybox, error))?;
             let completion: Object = promise.into_future::<Object>().await.catch(&ctx).map_err(|error| remember_error(&prybox, error))?;
             let mut value: Value = completion.get("value").catch(&ctx).map_err(caught)?;
-            // A promise left as the last value is awaited, so `Books.count()` shows the count
+            // A promise left as the last value is awaited, so `db.books.count()` shows the count
             // even without `await`...
             if let Some(promise) = value.as_promise().cloned() {
                 value = promise.into_future::<Value>().await.catch(&ctx).map_err(|error| remember_error(&prybox, error))?;

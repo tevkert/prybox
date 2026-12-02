@@ -315,9 +315,7 @@ const FRAMEWORK_GLOBALS: &[&str] = &[
 ];
 
 fn is_framework_global(data: &CompletionData, name: &str) -> bool {
-    FRAMEWORK_GLOBALS.contains(&name)
-        || data.tables.iter().any(|table| table.proxy.as_deref() == Some(name))
-        || data.models.iter().any(|(model, _)| model == name)
+    FRAMEWORK_GLOBALS.contains(&name) || data.models.iter().any(|(model, _)| model == name)
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -393,7 +391,7 @@ fn slash_completions(data: &CompletionData, before: &str, pos: usize) -> Option<
     }
 }
 
-/// Inside a string literal: table names for `db.table("`, columns for `Books.where("`, job
+/// Inside a string literal: table names for `db.table("`, columns for `db.books.where("`, job
 /// names for `queue.dispatch("`, and command names for `artisan("`.
 fn string_completions(data: &CompletionData, before: &str, pos: usize) -> Option<Vec<Suggestion>> {
     let lexed = js::tokenize(before);
@@ -432,8 +430,8 @@ fn string_completions(data: &CompletionData, before: &str, pos: usize) -> Option
     Some(matching(&mut table.columns.iter().map(|column| (column.name.clone(), Some(column.type_name.clone())))))
 }
 
-/// The table of the query chain the cursor is in: the last `Books` proxy or `db.table("books")`
-/// on the line.
+/// The table of the query chain the cursor is in: the last `db.books`, `db.table("books")`, or
+/// model on the line.
 fn query_table<'a>(data: &'a CompletionData, before: &str) -> Option<&'a TableInfo> {
     let lexed = js::tokenize(before);
     let mut found = None;
@@ -441,8 +439,14 @@ fn query_table<'a>(data: &'a CompletionData, before: &str) -> Option<&'a TableIn
     for (index, token) in tokens.iter().enumerate() {
         let text = &before[token.start..token.end];
         if token.kind == TokenKind::Ident {
-            if let Some(table) = data.tables.iter().find(|table| table.proxy.as_deref() == Some(text)) {
-                found = Some(table);
+            // `db.books`: an identifier after `db.`...
+            let after_db = index >= 2
+                && &before[tokens[index - 1].start..tokens[index - 1].end] == "."
+                && &before[tokens[index - 2].start..tokens[index - 2].end] == "db";
+            if after_db {
+                if let Some(table) = data.tables.iter().find(|table| table.name == text) {
+                    found = Some(table);
+                }
             }
             if let Some((_, table_name)) = data.models.iter().find(|(model, _)| model == text) {
                 if let Some(table) = data.tables.iter().find(|table| &table.name == table_name) {
@@ -503,18 +507,14 @@ fn member_completions(data: &CompletionData, before: &str, pos: usize) -> Vec<Su
                 .iter()
                 .filter(|(name, _)| name.starts_with(partial) && !partial.is_empty())
                 .map(|(name, _)| {
-                    let description = data
-                        .tables
-                        .iter()
-                        .find(|table| table.proxy.as_deref() == Some(name))
-                        .map(|table| format!("table {}", table.name));
+                    let description = data.models.iter().find(|(model, _)| model == name).map(|(_, table)| format!("model, table {table}"));
                     suggestion(name.clone(), description, start, pos, false)
                 })
                 .collect();
             suggestions.extend(
                 KEYWORDS.iter().filter(|k| k.starts_with(partial) && !partial.is_empty()).map(|k| suggestion(*k, None, start, pos, true)),
             );
-            // Table proxies and prybox's globals first, then the script's own names and builtins...
+            // Models and prybox's globals first, then the script's own names and builtins...
             suggestions.sort_by_key(|s| {
                 let rank = if s.description.is_some() {
                     0
@@ -530,12 +530,14 @@ fn member_completions(data: &CompletionData, before: &str, pos: usize) -> Vec<Su
             suggestions
         }
         Some(object) => {
-            // `Books.where(...).` ends the chain at `)`: offer query methods when a query is in play...
+            // `db.books.where(...).` ends the chain at `)`: offer query methods when a query is in play...
             let root = object.split('.').next().unwrap_or(object);
             let members: Vec<String> = if root.is_empty() {
                 if query_table(data, before).is_some() { query_methods(data) } else { Vec::new() }
             } else if object.contains('.') && query_table(data, before).is_some() {
                 query_methods(data)
+            } else if root == "db" && object != "db" {
+                Vec::new()
             } else {
                 data.globals.iter().find(|(name, _)| name == root).map(|(_, members)| members.clone()).unwrap_or_default()
             };
@@ -548,13 +550,9 @@ fn member_completions(data: &CompletionData, before: &str, pos: usize) -> Vec<Su
     }
 }
 
+/// A table query's methods, which the completion index lists under `@query`.
 fn query_methods(data: &CompletionData) -> Vec<String> {
-    data.tables
-        .iter()
-        .find_map(|table| table.proxy.as_ref())
-        .and_then(|proxy| data.globals.iter().find(|(name, _)| name == proxy))
-        .map(|(_, members)| members.clone())
-        .unwrap_or_default()
+    data.globals.iter().find(|(name, _)| name == "@query").map(|(_, members)| members.clone()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -572,13 +570,13 @@ mod tests {
         };
         CompletionData {
             globals: vec![
-                ("db".into(), vec!["query".into(), "table".into(), "transaction".into()]),
-                ("Books".into(), vec!["where".into(), "whereIn".into(), "first".into(), "get".into()]),
+                ("db".into(), vec!["query".into(), "table".into(), "transaction".into(), "books".into()]),
+                ("@query".into(), vec!["where".into(), "whereIn".into(), "first".into(), "get".into()]),
                 ("cache".into(), vec!["get".into(), "put".into()]),
             ],
             tables: vec![TableInfo {
                 name: "books".into(),
-                proxy: Some("Books".into()),
+                proxy: Some("db.books".into()),
                 columns: vec![column("id", "integer"), column("title", "varchar")],
                 primary_key: vec!["id".into()],
                 loaded: true,
@@ -597,10 +595,10 @@ mod tests {
     #[test]
     fn completes_globals_and_members() {
         let data = data();
-        assert_eq!(values(&member_completions(&data, "Bo", 2)), ["Books"]);
         assert_eq!(values(&member_completions(&data, "db.q", 4)), ["query"]);
-        assert_eq!(values(&member_completions(&data, "await Books.wh", 14)), ["where", "whereIn"]);
-        assert_eq!(values(&member_completions(&data, "Books.where('id', 1).fi", 23)), ["first"]);
+        assert_eq!(values(&member_completions(&data, "db.bo", 5)), ["books"]);
+        assert_eq!(values(&member_completions(&data, "await db.books.wh", 17)), ["where", "whereIn"]);
+        assert_eq!(values(&member_completions(&data, "db.books.where('id', 1).fi", 26)), ["first"]);
         assert_eq!(values(&member_completions(&data, "Book.factory().", 15)), ["long", "published", "count", "create", "state"]);
         assert_eq!(values(&member_completions(&data, "Book.factory().long().p", 23)), ["published"]);
     }
@@ -608,7 +606,7 @@ mod tests {
     #[test]
     fn completes_inside_strings() {
         let data = data();
-        assert_eq!(values(&string_completions(&data, "Books.where(\"ti", 15).unwrap()), ["title"]);
+        assert_eq!(values(&string_completions(&data, "db.books.where(\"ti", 18).unwrap()), ["title"]);
         assert_eq!(values(&string_completions(&data, "db.table('b", 11).unwrap()), ["books"]);
         assert_eq!(values(&string_completions(&data, "queue.dispatch(\"Re", 18).unwrap()), ["ReindexBook"]);
         assert_eq!(values(&string_completions(&data, "artisan(\"bo", 11).unwrap()), ["books:stats"]);

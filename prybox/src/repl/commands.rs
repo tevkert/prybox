@@ -28,8 +28,8 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/edit", "write the next input in $EDITOR"),
     ("/vars", "list the variables you've defined"),
     ("/wtf", "show the last error with its full stack"),
-    ("/history", "show recent inputs, or those containing text: /history Books"),
-    ("/timeit", "time an input: /timeit await Books.count(), /timeit -n 10 ..."),
+    ("/history", "show recent inputs, or those containing text: /history books"),
+    ("/timeit", "time an input: /timeit await db.books.count(), /timeit -n 10 ..."),
     ("/reload", "read the database schema again"),
     ("/clear", "clear the screen"),
     ("/quit", "leave prybox (also /exit, Ctrl+C, Ctrl+D)"),
@@ -318,7 +318,7 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
         "/timeit" => {
             let (runs, code) = parse_timeit(argument);
             if code.is_empty() {
-                println!("Usage: /timeit [-n RUNS] <code>, such as /timeit -n 10 await Books.count()");
+                println!("Usage: /timeit [-n RUNS] <code>, such as /timeit -n 10 await db.books.count()");
                 return Outcome::Continue;
             }
             let mut times = Vec::with_capacity(runs);
@@ -511,18 +511,18 @@ fn help() -> String {
         r#"
   await User.where("email", e).with("books").first()   User.whereHas("books", q => ..).count()
   await user.update({ .. })   user.someMethod()   User.factory().count(3).create()
-  await Books.where("pages", ">", 300).orderBy("title").limit(5).get()   (the raw table)
-  await Books.find(1)        .first()  .count()  .exists()  .pluck("title")  .sum("pages")
-  await Books.whereIn("id", [1, 2]).whereNull("published_at").select("id", "title").get()
-  await Books.create({ title: "Dune", user_id: 1 })    .insert([...])
-  await Books.where("id", 1).update({ title: "Dune" })   .delete()   .increment("pages")
+  await db.books.where("pages", ">", 300).orderBy("title").limit(5).get()   (the raw table, without the model)
+  await db.books.find(1)        .first()  .count()  .exists()  .pluck("title")  .sum("pages")
+  await db.books.whereIn("id", [1, 2]).whereNull("published_at").select("id", "title").get()
+  await db.books.create({ title: "Dune", user_id: 1 })    .insert([...])
+  await db.books.where("id", 1).update({ title: "Dune" })   .delete()   .increment("pages")
   await db.query("select * from books where id = ?", [1])    db.scalar(..)   db.execute(..)
   await db.transaction(async () => { ... })
   await cache.get("key")   cache.put("key", value, ttlSeconds)   cache.forget("key")
   await queue.dispatch("ReindexBook", { book_id: 1 })   queue.dispatchSync(..)
   await artisan("route:list")   config("app.env")   routes()
   await crypt.encrypt(value)   hash.make("secret")   storage.get("file.txt")   http.get(url)
-  table(rows)   console.log(..)   dump(value)   timeit(() => Books.count(), 10)
+  table(rows)   console.log(..)   dump(value)   timeit(() => db.books.count(), 10)
   _ is the last result, _e the last error.
 
   Enter runs a complete statement; inside an open bracket or string it adds a line.
@@ -556,7 +556,7 @@ mod tests {
 
     #[test]
     fn parses_timeit_runs() {
-        assert_eq!(parse_timeit("await Books.count()"), (1, "await Books.count()"));
+        assert_eq!(parse_timeit("await db.books.count()"), (1, "await db.books.count()"));
         assert_eq!(parse_timeit("-n 10 await x()"), (10, "await x()"));
         assert_eq!(parse_timeit("--num=5 1+1"), (5, "1+1"));
         assert_eq!(parse_timeit("-n10 f()"), (10, "f()"));

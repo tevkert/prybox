@@ -448,7 +448,7 @@ const API_SUMMARY: &[&str] = &[
     "Models: Model.where(col, op, value).orWhere(..).whereHas(rel, q => ..).with(rel).withCount(rel).orderBy(col).limit(n).get() / first() / find(key) / count() / pluck(col) / sum(col)",
     "Records: record.update({..}), record.delete(), record.refresh(), record.load(rel), and the model's own methods",
     "Writes through models: Model.create({..}), Model.factory().state().count(n).create({..}), query.update({..}) / delete() (updateAll / deleteAll for no where)",
-    "Tables: db.table(name) or the Pascal-case global (Books), with joins, groupBy, having, select(col, db.count(col).as(name)), and raw fragments",
+    "Tables: db.books, or db.table(name), with joins, groupBy, having, select(col, db.count(col).as(name)), and raw fragments",
     "Large tables: query.chunkById(500, async rows => ..), for await (const row of query.lazyById()) ..",
     "SQL: db.query(sql, params), db.first, db.scalar, db.execute; db.transaction(async () => ..); db.connection(name) for another connection",
     "App code: functions and Service.method(..) from prybox.functions(); events.dispatch(name, fields); notify(records, name, fields, { queue })",

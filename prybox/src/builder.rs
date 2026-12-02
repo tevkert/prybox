@@ -109,7 +109,6 @@ pub struct PryboxConfig {
     pub(crate) production_mode: Option<Mode>,
     pub(crate) history_file: Option<PathBuf>,
     pub(crate) memory_limit: usize,
-    pub(crate) table_proxies: bool,
 }
 
 impl Default for PryboxConfig {
@@ -127,7 +126,6 @@ impl Default for PryboxConfig {
             production_mode: Some(Mode::ReadOnly),
             history_file: None,
             memory_limit: crate::engine::Limits::default().memory,
-            table_proxies: true,
         }
     }
 }
@@ -306,13 +304,6 @@ impl PryboxBuilder {
     /// The most memory a session's JavaScript heap may use, 1 GiB by default.
     pub fn memory_limit(mut self, bytes: usize) -> Self {
         self.config.memory_limit = bytes;
-        self
-    }
-
-    /// Don't define a global query proxy per table, such as `Books`. `db.table("books")` still
-    /// works.
-    pub fn without_table_proxies(mut self) -> Self {
-        self.config.table_proxies = false;
         self
     }
 

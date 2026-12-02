@@ -114,7 +114,7 @@
 
   define('table', (rows, columns) => {
     if (rows instanceof Query) {
-      throw new TypeError('table() takes rows: await the query first, as in table(await Books.limit(10).get())');
+      throw new TypeError('table() takes rows: await the query first, as in table(await db.books.limit(10).get())');
     }
     const list = Array.isArray(rows) ? rows : rows && typeof rows === 'object' ? [rows] : [];
     return { [TABLE]: true, rows: list, columns };
@@ -128,7 +128,7 @@
   define('sleep', (ms) => new Promise((resolve) => call('sleep', ms).then(() => resolve())));
 
   // ---------------------------------------------------------------------------------------------
-  // Fluent table queries: Books.where('id', '>', 3).orderBy('title').limit(5).get()
+  // Fluent table queries: db.books.where('id', '>', 3).orderBy('title').limit(5).get()
   // ---------------------------------------------------------------------------------------------
 
   const OPERATORS = ['=', '==', '!=', '<>', '<', '<=', '>', '>=', 'like', 'not like'];
@@ -570,7 +570,7 @@
       return this._pages('id_desc', size, callback);
     }
 
-    // `for await (const row of Books.where(..).lazyById())`: one row at a time, in pages of `size`.
+    // `for await (const row of db.books.where(..).lazyById())`: one row at a time, in pages of `size`.
     lazy(size = 1000) {
       return this._stream('offset', size);
     }
@@ -953,6 +953,16 @@
       };
       return api;
     };
+    // `db.connection("reporting").events` is that connection's `events` table...
+    const withTables = (api) =>
+      new Proxy(api, {
+        get(target, property, receiver) {
+          if (typeof property !== 'string' || property in target || property === 'then' || property === 'toJSON' || property.startsWith('_')) {
+            return Reflect.get(target, property, receiver);
+          }
+          return target.table(property);
+        },
+      });
     const db = {
       ...connectionFor(null),
       count: aggregateOf('count'),
@@ -961,7 +971,7 @@
       avg: aggregateOf('avg'),
       min: aggregateOf('min'),
       max: aggregateOf('max'),
-      connection: (name) => connectionFor(String(name)),
+      connection: (name) => withTables(connectionFor(String(name))),
       connections: () => call('db.connections', null),
     };
     define('db', db);
@@ -1117,7 +1127,7 @@
   // timeit(fn, runs = 1): how long an (async) function takes.
   define('timeit', async (fn, runs = 1) => {
     if (typeof fn !== 'function') {
-      throw new TypeError('timeit takes a function, as in timeit(() => Books.count(), 10)');
+      throw new TypeError('timeit takes a function, as in timeit(() => db.books.count(), 10)');
     }
     const times = [];
     let result;
@@ -1143,13 +1153,6 @@
   // ---------------------------------------------------------------------------------------------
 
   const isIdentifier = (name) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name);
-
-  const pascal = (table) =>
-    table
-      .split(/[^A-Za-z0-9]+/)
-      .filter(Boolean)
-      .map((part) => part[0].toUpperCase() + part.slice(1))
-      .join('');
 
   // Every global prybox itself defines, so `/vars` can list only the script's own.
   const builtins = new Set(Object.getOwnPropertyNames(globalThis));
@@ -1198,23 +1201,24 @@
       const stack = String(error.stack || '').replace(/<prybox>/g, '<input>').replace(/<prybox:prelude>/g, '<prybox>');
       return JSON.stringify({ name: error.name, message: error.message, stack });
     },
-    // Define a fluent query proxy per table, such as `Books` for `books`, unless the name is taken.
+    // A query per table on `db`, such as `db.books`, unless `db` already has the name (as
+    // `db.query` does): those stay reachable through `db.table("query")`. Models are the only
+    // capitalized globals, so `User` and `db.users` can't be mistaken for each other.
     installTables(json) {
+      const db = globalThis.db;
+      if (!db) return '[]';
       const installed = [];
       for (const table of JSON.parse(json)) {
-        const name = pascal(table);
-        if (!isIdentifier(name)) continue;
-        const existing = globalThis[name];
+        const existing = db[table];
         if (existing instanceof Query && existing._spec.table === table && existing._spec.wheres.length === 0) {
-          installed.push([name, table]);
+          installed.push([table, table]);
           continue;
         }
-        if (name in globalThis) continue;
-        define(name, new Query(table));
-        builtins.add(name);
-        installed.push([name, table]);
+        if (table in db) continue;
+        Object.defineProperty(db, table, { value: new Query(table), enumerable: true, configurable: true, writable: true });
+        installed.push([table, table]);
       }
-      return JSON.stringify(installed);
+      return JSON.stringify(installed.map(([name, table]) => [isIdentifier(name) ? `db.${name}` : `db[${JSON.stringify(name)}]`, table]));
     },
     // Define a global per registered model, such as `User`, unless the name is taken.
     installModels(json) {
@@ -1295,6 +1299,8 @@
         }
         index[name] = members;
       }
+      // The methods of a table's query, for completion after `db.books.`...
+      index['@query'] = Object.getOwnPropertyNames(Query.prototype).filter((m) => m !== 'constructor' && !m.startsWith('_'));
       return JSON.stringify(index);
     },
   });

@@ -68,8 +68,8 @@ await (await User.find(1)).displayName()                               // record
 await events.list()   await notifications.list()   // then events.dispatch("Name", { .. }), notify(user, "Name", { .. })
 await app.get("/api/orders/5", { as: user })   // the app's own routes, in-process: { status, body, headers, error }
 await Order.where("status", "pending").chunkById(500, async (orders) => { ... })   // big tables in pages; or for await (.. of X.lazyById())
-await Books.whereNull("published_at").pluck("title")                  // the raw table proxy
-await Books.join("users", "users.id", "books.user_id").groupBy("users.name").select("users.name", db.count().as("n")).get()
+await db.books.whereNull("published_at").pluck("title")               // the raw table, without the model
+await db.books.join("users", "users.id", "books.user_id").groupBy("users.name").select("users.name", db.count().as("n")).get()
 await User.withCount("books").get()                                    // books_count on each user
 await db.query("select status, count(*) as n from orders group by status")
 await queue.jobs()                                                     // the app's jobs
@@ -78,9 +78,10 @@ await cache.get("some:key")
 await config("app.env")   // any section or key, as in config("database.connections"); secrets show as [redacted]
 ```
 
-- Models (`User`, `Book`) go through the app's model code: their JSON hides secret fields, and
-  writes run hooks and events and hash passwords. Table proxies (`Users`, `Books`) query the table
-  directly and won't write secret columns such as passwords.
-- Model queries can't `.select(...)` columns; use `.pluck("column")` or the table proxy.
+- Models (`User`, `Book`) are the only capitalized globals. They go through the app's model code:
+  their JSON hides secret fields, and writes run hooks and events and hash passwords. Raw tables
+  live on `db` (`db.users`, `db.books`, or `db.table("users")`): they skip the model, and won't
+  write secret columns such as passwords. Prefer the model.
+- Model queries can't `.select(...)` columns; use `.pluck("column")` or the raw table.
 - `update()` and `delete()` refuse to run without a `.where(...)`; `updateAll`/`deleteAll` confirm.
 - Values are always bound as parameters, and column names are checked against the schema.

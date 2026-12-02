@@ -461,7 +461,7 @@ mod tests {
     fn event(phase: AuditPhase) -> AuditEvent {
         AuditEvent {
             phase,
-            source: "await Users.count()".into(),
+            source: "await db.users.count()".into(),
             mode: Mode::ReadOnly,
             origin: "execute".into(),
             user: Some("deploy".into()),

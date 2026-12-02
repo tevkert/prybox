@@ -23,7 +23,6 @@ pub(crate) struct Options {
     pub timeout: Option<Duration>,
     pub history: Option<PathBuf>,
     pub environment: String,
-    pub proxies: bool,
     /// Files to run before the first prompt, as `(name, source)`.
     pub includes: Vec<(String, String)>,
 }
@@ -37,7 +36,6 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
             relax_declarations: true,
             origin: "repl".into(),
             log_sink: Arc::new(print_log),
-            table_proxies: options.proxies,
         },
     )
     .await?;
@@ -229,6 +227,6 @@ fn banner(session: &Session, environment: &str) {
         Mode::Normal => {}
     }
     if let Some(error) = &schema.error {
-        println!("{}", palette::WARNING.paint(format!("Couldn't read the database schema, so table proxies are off: {error}")));
+        println!("{}", palette::WARNING.paint(format!("Couldn't read the database schema, so `db.<table>` queries are off: {error}")));
     }
 }

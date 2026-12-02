@@ -30,7 +30,6 @@ use crate::session::{Session, SessionOptions};
 pub(crate) struct Options {
     pub mode: Mode,
     pub timeout: Option<Duration>,
-    pub proxies: bool,
     pub includes: Vec<(String, String)>,
     pub max_rows: usize,
     pub environment: String,
@@ -96,7 +95,6 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
                 relax_declarations: true,
                 origin: "serve".into(),
                 log_sink: Arc::new(move |level, message| sink.lock().unwrap_or_else(PoisonError::into_inner).push((level, message))),
-                table_proxies: options.proxies,
             },
         )
     };

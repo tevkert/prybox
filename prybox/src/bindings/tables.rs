@@ -1,4 +1,4 @@
-//! The backend of the fluent table proxies, such as `Books.where("id", 3).first()`.
+//! The backend of the fluent table queries, such as `db.books.where("id", 3).first()`.
 //!
 //! The JavaScript `Query` collects its clauses into a plain spec. Each terminal method sends the
 //! spec here, where it becomes a Laravel query [`Builder`]. The builder quotes identifiers and

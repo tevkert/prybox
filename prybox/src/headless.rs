@@ -39,7 +39,6 @@ pub(crate) struct Options {
     pub timeout: Option<Duration>,
     pub json: bool,
     pub origin: &'static str,
-    pub proxies: bool,
     /// Files to run before the script, as `(name, source)`.
     pub includes: Vec<(String, String)>,
     /// With `--json`, the most items of each list the result shows; 0 for all.
@@ -109,13 +108,12 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
             relax_declarations: false,
             origin: options.origin.into(),
             log_sink: Arc::new(move |level, message| sink.lock().unwrap_or_else(PoisonError::into_inner).push((level, message))),
-            table_proxies: options.proxies,
         },
     )
     .await?;
 
     if let Some(error) = session.schema().error {
-        console.verbose(format!("prybox couldn't read the database schema, so table proxies are off: {error}"));
+        console.verbose(format!("prybox couldn't read the database schema, so `db.<table>` queries are off: {error}"));
     }
 
     // Included files run first; the first one that fails stops the run, as the script would...
