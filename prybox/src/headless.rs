@@ -112,6 +112,20 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
     )
     .await?;
 
+    // Ctrl+C cancels the script, so it still ends with its envelope and exit code 130; a second
+    // one leaves at once...
+    // The watcher runs on its own task, as the REPL's does, so it interrupts a busy loop too...
+    let cancel = session.cancel_handle();
+    let watcher = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            cancel.cancel();
+        }
+        if tokio::signal::ctrl_c().await.is_ok() {
+            std::process::exit(i32::from(EXIT_CANCELLED));
+        }
+    });
+    let _stop_watching = AbortOnDrop(watcher);
+
     if let Some(error) = session.schema().error {
         console.verbose(format!("prybox couldn't read the database schema, so `db.<table>` queries are off: {error}"));
     }
@@ -193,6 +207,15 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
             console.error(output::error(error, !no_color && console.is_interactive() && std::io::stderr().is_terminal()));
             Ok(exit_code(error))
         }
+    }
+}
+
+/// Stops a task when dropped, on every way out of a function.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

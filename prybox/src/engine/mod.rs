@@ -220,13 +220,32 @@ pub(crate) fn timeout_from_seconds(seconds: f64) -> Result<Option<Duration>, Str
         .ok_or_else(|| format!("a timeout of {seconds} isn't a number of seconds prybox can wait; use 0 for none"))
 }
 
-#[derive(Default)]
 struct Interrupt {
     deadline: Mutex<Option<Instant>>,
     fired: AtomicBool,
     cancelled: AtomicBool,
     running: AtomicBool,
+    /// Set while an ended evaluation's leftover work is torn down, so any JavaScript that would
+    /// still run stops at once.
+    aborting: AtomicBool,
     notify: tokio::sync::Notify,
+    /// Which evaluation is current. A framework call belongs to the evaluation that made it and
+    /// gives up when this moves on, so it never runs under a later evaluation's mode.
+    generation: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for Interrupt {
+    fn default() -> Self {
+        Self {
+            deadline: Mutex::new(None),
+            fired: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+            running: AtomicBool::new(false),
+            aborting: AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+            generation: tokio::sync::watch::channel(0).0,
+        }
+    }
 }
 
 impl Interrupt {
@@ -244,7 +263,7 @@ impl Interrupt {
     }
 
     fn should_interrupt(&self) -> bool {
-        if self.cancelled.load(Ordering::SeqCst) {
+        if self.cancelled.load(Ordering::SeqCst) || self.aborting.load(Ordering::SeqCst) {
             return true;
         }
         let deadline = *self.deadline.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -331,14 +350,26 @@ impl Engine {
             let globals = ctx.globals();
 
             let call_host = Arc::clone(&host);
+            let call_interrupt = Arc::clone(&interrupt);
             let call = Func::from(Async(move |name: String, args: String| {
                 let host = Arc::clone(&call_host);
+                let interrupt = Arc::clone(&call_interrupt);
                 async move {
+                    // A call belongs to the evaluation that made it, and gives up when that one
+                    // ends, rather than run in a later one...
+                    if !interrupt.running.load(Ordering::SeqCst) || interrupt.aborting.load(Ordering::SeqCst) {
+                        return Ok::<_, rquickjs::Error>(ABANDONED.to_owned());
+                    }
+                    let mut generation = interrupt.generation.subscribe();
+                    let started = *generation.borrow_and_update();
                     let args = match serde_json::from_str::<Vec<Json>>(&args) {
                         Ok(args) => args,
-                        Err(error) => return Ok::<_, rquickjs::Error>(envelope(Err(HostError::new(format!("invalid arguments: {error}"))))),
+                        Err(error) => return Ok(envelope(Err(HostError::new(format!("invalid arguments: {error}"))))),
                     };
-                    Ok(envelope(host.call(name, args).await))
+                    tokio::select! {
+                        result = host.call(name, args) => Ok(envelope(result)),
+                        _ = generation.wait_for(|current| *current != started) => Ok(ABANDONED.to_owned()),
+                    }
                 }
             }));
             globals.set("__prybox_call", call).map_err(|error| error.to_string())?;
@@ -385,15 +416,26 @@ impl Engine {
             source.to_owned()
         };
 
-        self.interrupt.arm(settings.timeout);
+        // Listen for a cancel before arming, so one that comes at once isn't missed...
         let cancelled = self.interrupt.notify.notified();
+        tokio::pin!(cancelled);
+        cancelled.as_mut().enable();
+        self.interrupt.arm(settings.timeout);
+
+        // The script, then whatever it started without awaiting, which finishes now, under this
+        // evaluation's mode and within its time, as Node would before exiting...
+        let run = async {
+            let result = self.evaluate(source).await;
+            self.settle().await;
+            result
+        };
         let evaluation = async {
             match settings.timeout {
-                Some(limit) => match tokio::time::timeout(limit, self.evaluate(source)).await {
+                Some(limit) => match tokio::time::timeout(limit, run).await {
                     Ok(result) => result,
                     Err(_) => Err(EvalError::Timeout(limit)),
                 },
-                None => self.evaluate(source).await,
+                None => run.await,
             }
         };
         let result = tokio::select! {
@@ -402,6 +444,7 @@ impl Engine {
         };
         let timed_out = self.interrupt.fired.load(Ordering::SeqCst);
         let was_cancelled = self.interrupt.cancelled.load(Ordering::SeqCst);
+        self.abandon_leftovers().await;
         self.interrupt.disarm();
 
         match (result, settings.timeout) {
@@ -409,6 +452,24 @@ impl Engine {
             (Err(EvalError::Thrown { .. }), Some(limit)) if timed_out => Err(EvalError::Timeout(limit)),
             (result, _) => result,
         }
+    }
+
+    /// End what a timed-out or cancelled evaluation left running: its framework calls give up,
+    /// releasing whatever they held, such as a session transaction's lock, and their promises
+    /// never settle, so no continuation of the script runs later.
+    async fn abandon_leftovers(&self) {
+        self.interrupt.aborting.store(true, Ordering::SeqCst);
+        self.interrupt.generation.send_modify(|generation| *generation = generation.wrapping_add(1));
+        if tokio::time::timeout(Duration::from_secs(5), self.settle()).await.is_err() {
+            tracing::warn!("prybox: an evaluation's leftover work didn't stop within 5s");
+        }
+        self.interrupt.aborting.store(false, Ordering::SeqCst);
+    }
+
+    /// Run the runtime's pending work until none is left. A job that throws, such as a promise
+    /// that rejects with no one awaiting it, is passed over, as the docs say.
+    async fn settle(&self) {
+        while self.runtime.idle().await.is_err() {}
     }
 
     /// A handle that cancels the running evaluation from another thread.
@@ -467,6 +528,10 @@ impl Engine {
         self.runtime.run_gc().await;
     }
 }
+
+/// The answer to a framework call whose evaluation ended first: the prelude leaves its promise
+/// pending for good.
+const ABANDONED: &str = r#"{"abandoned":true}"#;
 
 fn envelope(result: Result<Json, HostError>) -> String {
     match result {

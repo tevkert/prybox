@@ -48,6 +48,6 @@ prybox follows tinker and Eloquent where it can, so most of what you know carrie
 - **Other connections:** `db.<table>` and `db.tables()` describe the default connection. Reach the others with `db.connection(name)`, as in `db.connection("reporting").events`; models on another connection work as usual. A `whereHas` can't cross connections.
 - **Concurrency:** database calls in one script run one at a time (`Promise.all` works, but it doesn't run queries in parallel).
 - **History search:** Ctrl+R uses reedline's incremental substring search, not fuzzy matching.
-- **Floating promises:** a promise that rejects without being awaited is ignored, as in a script that exits early.
+- **Work a script doesn't await** still finishes before its result is reported, inside the same mode and timeout, as Node finishes it before exiting; a promise that rejects with no one awaiting it is ignored. When a script times out or is cancelled, what it left running stops with it and never resumes in a later input.
 - **Bad flags:** with `--json`, a failure while prybox starts is one envelope on stdout, but a flag the command line doesn't accept is reported by the argument parser on stderr, with exit code 2.
 - **Dry-run rollback:** sequences, `AUTO_INCREMENT` counters, and non-transactional tables (MyISAM) don't roll back. See [What a rollback can't undo](production.md#transaction-control-and-ddl).

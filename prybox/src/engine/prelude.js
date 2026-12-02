@@ -23,6 +23,8 @@
   const call = async (name, ...args) => {
     const raw = await bridge(name, encode(args));
     const envelope = JSON.parse(raw);
+    // The evaluation that made the call has ended: nothing after it may run...
+    if (envelope.abandoned) return new Promise(() => {});
     if (envelope.ok) return envelope.value;
     const error = new Error(envelope.error.message);
     error.name = envelope.error.kind || 'Error';

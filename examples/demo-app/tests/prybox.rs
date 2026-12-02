@@ -1747,6 +1747,31 @@ async fn databases_enforce_the_session_modes(app: Application) {
 }
 
 #[laravel::test(app = app::testing::create)]
+async fn evaluations_own_the_work_they_start(app: Application) {
+    seed(&app).await;
+    // Work started without `await` finishes inside the evaluation, under its mode...
+    let insert = r#"db.books.insert({ user_id: (await User.first()).id, title: "Unawaited", pages: 1 }); "ok""#;
+    let (code, report) = pry_json(&app, insert, &["--dry-run"]).await;
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(eval(&app, r#"await db.books.where("title", "Unawaited").count()"#).await, json!(0), "rolled back with the dry run");
+    let (code, _) = pry_json(&app, insert, &["--write"]).await;
+    assert_eq!(code, 0);
+    assert_eq!(eval(&app, r#"await db.books.where("title", "Unawaited").count()"#).await, json!(1), "kept in a normal run");
+
+    // ...and a timeout during a query ends the evaluation instead of waiting on it for good,
+    // in a read-only session too, whose transaction the query holds.
+    let driver = eval(&app, "await db.driver()").await;
+    if driver == json!("SQLite") {
+        let slow = "with recursive c(x) as (select 1 union all select x + 1 from c where x < 2000000) select count(*) from c";
+        let (code, report) = pry_json(&app, &format!("await db.query({slow:?})"), &["--read-only", "--timeout", "0.2"]).await;
+        assert_eq!((code, report["error"]["name"].clone()), (124, json!("TimeoutError")), "{report}");
+        let race = format!("await Promise.race([db.query({slow:?}), sleep(50).then(() => \"gave up\")])");
+        let (code, report) = pry_json(&app, &race, &["--read-only"]).await;
+        assert_eq!((code, report["result"].clone()), (0, json!("gave up")), "{report}");
+    }
+}
+
+#[laravel::test(app = app::testing::create)]
 async fn sessions_keep_their_transactions(app: Application) {
     seed(&app).await;
     let (code, _) = pry_json(&app, r#"await db.execute("COMMIT")"#, &["--read-only"]).await;
@@ -1986,6 +2011,23 @@ fn serve_keeps_stricter_requests_in_their_own_session() {
     assert_eq!(code, 0);
     assert_eq!(lines[2]["result"], json!("undefined"), "the server's own session doesn't see it: {}", lines[2]);
     assert_eq!(lines[3]["result"], json!("read-only"), "{}", lines[3]);
+}
+
+#[test]
+fn serve_drops_what_a_timed_out_request_left_running() {
+    // The first request times out mid-script; its insert must never run, not even while a later
+    // request drives the runtime...
+    let input = [
+        r#"{"id": 1, "timeout": 0.1, "code": "await sleep(300); await db.users.insert({ name: \"Ghost\", email: \"g@example.com\", password: \"x\" }); 1"}"#,
+        r#"{"id": 2, "code": "await sleep(600); 2"}"#,
+        r#"{"id": 3, "code": "await db.users.where(\"name\", \"Ghost\").count()"}"#,
+    ]
+    .join("\n");
+    let (lines, code) = run_binary("serve-leftovers", &["pry", "--serve", "--write"], &input, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(lines[1]["error"]["name"], json!("TimeoutError"), "{lines:#?}");
+    assert_eq!(lines[2]["result"], json!(2));
+    assert_eq!(lines[3]["result"], json!(0), "the timed-out request's insert never ran: {lines:#?}");
 }
 
 #[test]
