@@ -875,7 +875,7 @@ async fn services_macro_finds_container_services(app: Application) {
     seed(&app).await;
     assert_eq!(
         eval(&app, "Object.keys(Catalog)").await,
-        json!(["check", "loanCount", "localCount", "matching", "options", "rank", "sameAuthor", "search", "searches", "tally"]),
+        json!(["check", "loanCount", "localCount", "matching", "options", "preview", "rank", "sameAuthor", "search", "searches", "tally"]),
         "pub &self methods scripts can call; not &mut self, pub(crate), skip, or parameters serde can't read \
          (`rank` takes the catalog's own `Value`, which only looks like one; `raw` is unsafe)"
     );
@@ -1276,7 +1276,7 @@ async fn records_call_their_models_methods(app: Application) {
     let methods = eval(&app, "(await prybox.models()).find(m => m.name === 'User').methods.map(m => [m.name, m.on, m.readOnly])").await;
     assert_eq!(
         methods,
-        json!([["displayName", "record", true], ["promote", "record", false], ["wrote", "record", true], ["byEmail", "model", true]])
+        json!([["displayName", "record", true], ["promote", "record", false], ["wrote", "record", true], ["sameAs", "record", true], ["byEmail", "model", true]])
     );
 }
 
@@ -2172,6 +2172,19 @@ async fn discover_leaves_out_what_the_build_cant_reach(app: Application) {
     let (code, report) = pry_json(&app, "await Catalog.rank(await Book.first(), 1)", &[]).await;
     assert_eq!(code, 1, "{report}");
     assert!(report["error"]["message"].as_str().unwrap().contains("doesn't implement serde's `Deserialize`"), "{report}");
+    // A parameter type named like a model, `dto::Book`, goes through serde, and its `impl` isn't
+    // the model's; one taking the app mutably is left out, as are test-only methods and factories...
+    assert_eq!(eval(&app, r#"await Catalog.preview({ title: "Dune" })"#).await, json!("Preview: DUNE"));
+    let book = eval(&app, r#"(await prybox.describe()).models.find(m => m.name === "Book").methods.map(m => m.name)"#).await;
+    assert!(!book.as_array().unwrap().contains(&json!("shouted")), "{book}");
+    let event = eval(&app, r#"(await prybox.describe()).models.find(m => m.name === "Event").factory"#).await;
+    assert_eq!(event, Json::Null, "a cfg(test) factory");
+    assert_eq!(eval(&app, "typeof Library.testOnly").await, json!("undefined"));
+    // A model method may take `Self`: another record, or its key...
+    let same = r#"const [a, b] = await User.orderBy("id").limit(2).get(); [await a.sameAs(a), await a.sameAs(b.id)]"#;
+    assert_eq!(eval(&app, same).await, json!([true, false]));
+    // ...and a model's pluck gives the model's values, booleans as booleans on SQLite too.
+    assert_eq!(eval(&app, r#"(await User.pluck("is_admin")).every(value => typeof value === "boolean")"#).await, json!(true));
     // ...and so does an async method whose future isn't `Send`.
     let (code, report) = pry_json(&app, "await Catalog.localCount()", &[]).await;
     assert_eq!(code, 1, "{report}");

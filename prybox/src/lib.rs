@@ -119,6 +119,24 @@ macro_rules! __prybox_database {
     ($($tokens:tt)*) => {};
 }
 
+/// Expands to its input when prybox lacks its `database` feature, and to nothing otherwise: there,
+/// a marked function's model parameter can't be looked up, so it fails when called instead of
+/// breaking the build. Not a public API.
+#[cfg(feature = "database")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __prybox_without_database {
+    ($($tokens:tt)*) => {};
+}
+
+/// Expands to its input when prybox lacks its `database` feature, and to nothing otherwise.
+#[cfg(not(feature = "database"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __prybox_without_database {
+    ($($tokens:tt)*) => { $($tokens)* };
+}
+
 #[doc(hidden)]
 pub mod __private {
     pub use futures_util::future::BoxFuture;
@@ -133,8 +151,7 @@ pub mod __private {
     };
     pub use crate::events::{ConfigSectionRegistration, EventRegistration, NotificationRegistration};
     pub use crate::expose::support::{
-        Arg, ArgDeserialize, ArgModel, ArgOptionalModel, FailDisplay, FailFallback, FailInto, Failure, InferredDeserialize,
-        InferredFallback, ShowFallback, ShowModel, ShowModels, ShowOptionalModel,
+        Arg, ArgDeserialize, ArgFallback, ArgModel, ArgOptionalModel, FailDisplay, FailFallback, FailInto, Failure, ShowFallback, ShowModel, ShowModels, ShowOptionalModel,
         ShowSerialize, Shown, argument, result, unreachable_value, FutureOf, LocalFuture, SendFuture, Sendable,
     };
     #[cfg(feature = "database")]

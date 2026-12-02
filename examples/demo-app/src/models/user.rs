@@ -55,6 +55,12 @@ impl User {
         book.user_id == self.id
     }
 
+    /// Whether `other` is this user: `user.sameAs(other)`, with another record or its key.
+    #[prybox::expose(read_only)]
+    pub fn same_as(&self, other: Self) -> bool {
+        self.id == other.id
+    }
+
     /// The user with this email, if any: `User.byEmail(..)` in prybox.
     #[prybox::expose(read_only)]
     pub async fn by_email(email: String) -> laravel::Result<Option<User>> {

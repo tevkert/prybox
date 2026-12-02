@@ -14,6 +14,21 @@ pub struct CatalogOptions {
     pub fuzzy: bool,
 }
 
+/// A request's book, named like the `Book` model but not one: scripts pass it as JSON.
+pub mod dto {
+    #[derive(serde::Deserialize)]
+    pub struct Book {
+        pub title: String,
+    }
+
+    impl Book {
+        /// Belongs to this `Book`, not the model, so it's no model method.
+        pub fn shouted(&self) -> String {
+            self.title.to_uppercase()
+        }
+    }
+}
+
 /// A catalog's own value, named like `serde_json::Value` but not `Deserialize`, so scripts can see
 /// `Catalog.rank` but can't pass it one. It isn't `Send` either.
 pub struct Value(pub std::rc::Rc<u64>);
@@ -53,6 +68,14 @@ impl Catalog {
     pub unsafe fn raw(&self, n: u64) -> u64 {
         n
     }
+
+    /// A preview of a book a request describes: `Catalog.preview({ title: "Dune" })`.
+    pub fn preview(&self, book: dto::Book) -> String {
+        format!("Preview: {}", book.shouted())
+    }
+
+    /// Takes the app mutably, which scripts can't lend, so it's left out.
+    pub fn reconfigure(&self, _app: &mut laravel::Application) {}
 
     /// The books whose title contains `term`, which scripts get as records: `Catalog.matching("u")`.
     pub async fn matching(&self, term: String) -> laravel::Result<Vec<Book>> {

@@ -147,6 +147,12 @@ pub mod support {
         }
     }
 
+    // A parameter is filled from the script's argument by the first that fits its type, through
+    // `(&&&&Arg::<T>::new()).script_argument(..)`: a model by its key or a record, an optional
+    // model, anything serde reads, and, for a discovered method, a clear error at run time for
+    // the rest, rather than a broken build. `#[prybox::expose]` leaves the last one out, so there
+    // a type scripts can't pass is a compile error.
+
     /// A model parameter, found by its key.
     pub trait ArgModel {
         type Value;
@@ -168,8 +174,15 @@ pub mod support {
         -> BoxFuture<'static, laravel::Result<Self::Value>>;
     }
 
+    /// A discovered parameter of a type scripts can't pass.
+    pub trait ArgFallback {
+        type Value;
+        fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str)
+        -> BoxFuture<'static, laravel::Result<Self::Value>>;
+    }
+
     #[cfg(feature = "database")]
-    impl<M: crate::models::PryModel> ArgModel for &&Arg<M> {
+    impl<M: crate::models::PryModel> ArgModel for &&&Arg<M> {
         type Value = M;
         fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str) -> BoxFuture<'static, laravel::Result<M>> {
             let (value, function, param) = (args.get(index).cloned().unwrap_or(Json::Null), function.to_owned(), param.to_owned());
@@ -178,7 +191,7 @@ pub mod support {
     }
 
     #[cfg(feature = "database")]
-    impl<M: crate::models::PryModel> ArgOptionalModel for &Arg<Option<M>> {
+    impl<M: crate::models::PryModel> ArgOptionalModel for &&Arg<Option<M>> {
         type Value = Option<M>;
         fn script_argument(
             &self,
@@ -194,7 +207,7 @@ pub mod support {
         }
     }
 
-    impl<T: DeserializeOwned + Send + 'static> ArgDeserialize for Arg<T> {
+    impl<T: DeserializeOwned + Send + 'static> ArgDeserialize for &Arg<T> {
         type Value = T;
         fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str) -> BoxFuture<'static, laravel::Result<T>> {
             let value = argument(args, index, function, param);
@@ -202,42 +215,15 @@ pub mod support {
         }
     }
 
-    // A discovered method's parameter type only looks like one serde reads: an app type named
-    // `Value` needn't be `serde_json::Value`. So its argument goes through
-    // `(&&Arg::<T>::new()).inferred_argument(..)`, which uses serde when `T` has it and fails at run
-    // time otherwise, rather than break the app's build.
-
-    /// A discovered parameter serde reads.
-    pub trait InferredDeserialize {
-        type Value;
-        /// # Errors
-        /// Fails when the argument doesn't fit the parameter's type.
-        fn inferred_argument(&self, args: &[Json], index: usize, function: &str, param: &str) -> laravel::Result<Self::Value>;
-    }
-
-    impl<T: DeserializeOwned> InferredDeserialize for &Arg<T> {
+    impl<T: 'static> ArgFallback for Arg<T> {
         type Value = T;
-        fn inferred_argument(&self, args: &[Json], index: usize, function: &str, param: &str) -> laravel::Result<T> {
-            argument(args, index, function, param)
-        }
-    }
-
-    /// A discovered parameter serde can't read.
-    pub trait InferredFallback {
-        type Value;
-        /// # Errors
-        /// Always: scripts can't pass the parameter's type.
-        fn inferred_argument(&self, args: &[Json], index: usize, function: &str, param: &str) -> laravel::Result<Self::Value>;
-    }
-
-    impl<T> InferredFallback for Arg<T> {
-        type Value = T;
-        fn inferred_argument(&self, _args: &[Json], index: usize, function: &str, param: &str) -> laravel::Result<T> {
-            Err(laravel::Error::msg(format!(
+        fn script_argument(&self, _args: &[Json], index: usize, function: &str, param: &str) -> BoxFuture<'static, laravel::Result<T>> {
+            let error = laravel::Error::msg(format!(
                 "{function}(): argument {} (`{param}`) is a `{}`, which doesn't implement serde's `Deserialize`, so a script can't pass one",
                 index + 1,
                 std::any::type_name::<T>()
-            )))
+            ));
+            Box::pin(async move { Err(error) })
         }
     }
 

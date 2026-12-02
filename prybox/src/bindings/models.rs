@@ -50,6 +50,12 @@ pub(super) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
             if ops.secret_columns.contains(&column.as_str()) {
                 return Err(HostError::new(format!("`{}.{column}` is secret, so the model won't show it", ops.name)));
             }
+            // From the models, so a value is what the model holds (a boolean, not SQLite's `1`),
+            // unless the model's JSON names the column otherwise...
+            let models = state.in_transaction((ops.get)(plan.clone(), loads)).await.map_err(laravel_error)?;
+            if models.first().is_none_or(|model| model.get(&column).is_some()) {
+                return Ok(Json::Array(models.iter().map(|model| model[&column].clone()).collect()));
+            }
             let rows = state.in_transaction((ops.rows)(plan)).await.map_err(laravel_error)?;
             Ok(Json::Array(rows.as_array().into_iter().flatten().map(|row| row[&column].clone()).collect()))
         }

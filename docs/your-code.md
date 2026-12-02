@@ -135,12 +135,13 @@ await Catalog.search("dune", 5)      // also fns.Catalog.search(..); /fns lists 
   - `pub(crate)` methods;
   - methods with a parameter serde can't obviously read. Obvious ones are primitives, `String`, JSON, `Option`/`Vec`/maps of those, your own types that derive `Deserialize`, and your models;
   - methods, scopes, and states under a `#[cfg(..)]` of their own, or in an `impl` with other `cfg`s than its type;
-  - `unsafe fn` methods.
+  - `unsafe fn` methods, and methods taking `&mut Application`;
+  - methods in an `impl` block outside the type's own module, unless the block names it by path (`impl crate::models::User`), since another type in another module may share its name.
 
-  A parameter type is judged by its name, so one of your own named like a serde type (a `Value` that isn't `serde_json::Value`) still builds; calling the method then fails with an error saying scripts can't pass that type. Likewise an `async` method whose future isn't `Send` (it holds an `Rc` across an `.await`, say) builds, and fails when called.
+  Whether a parameter is a model, an optional model, or a value serde reads is decided by its type, not its name, so a `dto::Book` beside a `Book` model goes through serde. A type of your own named like a serde type (a `Value` that isn't `serde_json::Value`) still builds; calling the method then fails with an error saying scripts can't pass that type. Likewise an `async` method whose future isn't `Send` (it holds an `Rc` across an `.await`, say) builds, and fails when called. One combination still can't: a parameter whose type serde reads but isn't `Send`, followed by a model parameter.
 
   Marking such a method `#[prybox::expose]` makes it a compile error that explains what to change.
-- **Results and errors are checked when the method runs.** A result that isn't `Serialize`, or an error that only implements `Display`, is reported at runtime rather than failing the build.
+- **Results and errors are checked when the method runs.** A result that isn't `Serialize`, or an error that only implements `Display`, is reported at runtime rather than failing the build. `#[prybox::expose]` accepts an error that only implements `Display` too.
 - **Associated functions** without `self` are exposed only when marked.
 - **Renaming and skipping:** `#[prybox::expose(name = "..")]` renames a method, and `#[prybox::expose(skip)]` leaves it out.
 

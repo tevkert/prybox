@@ -34,6 +34,12 @@ impl Library {
         format!("{}{}", app.config().app.name, suffix.unwrap_or_default())
     }
 
+    /// Only test builds of the library have it, so scripts in other builds don't see it.
+    #[cfg(test)]
+    pub fn test_only(&self) -> bool {
+        true
+    }
+
     /// The most books one member may borrow; an associated function, exposed because it's marked.
     #[prybox::expose(read_only)]
     pub fn limit() -> u64 {

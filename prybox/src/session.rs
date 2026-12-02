@@ -590,6 +590,7 @@ impl Session {
                         "name": model.name,
                         "table": model.table,
                         "key": model.key,
+                        "recordKey": model.record_key,
                         "relations": model.relations,
                         "columns": model.columns,
                         "secretColumns": model.secret_columns,

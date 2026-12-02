@@ -629,26 +629,26 @@
   class ModelRecord {
     async update(values) {
       const meta = this.__model;
-      const [fresh] = await call('model.update', keyLookup(meta, this[meta.key]), values, false);
+      const [fresh] = await call('model.update', keyLookup(meta, this[meta.recordKey]), values, false);
       if (fresh) Object.assign(this, fresh);
       return this;
     }
 
     async delete() {
       const meta = this.__model;
-      return (await call('model.delete', keyLookup(meta, this[meta.key]), false)) > 0;
+      return (await call('model.delete', keyLookup(meta, this[meta.recordKey]), false)) > 0;
     }
 
     async refresh() {
       const meta = this.__model;
-      const [fresh] = await call('model.get', keyLookup(meta, this[meta.key]));
+      const [fresh] = await call('model.get', keyLookup(meta, this[meta.recordKey]));
       if (fresh) Object.assign(this, fresh);
       return this;
     }
 
     async load(...relations) {
       const meta = this.__model;
-      const spec = keyLookup(meta, this[meta.key]);
+      const spec = keyLookup(meta, this[meta.recordKey]);
       spec.with = relations.flat();
       const [fresh] = await call('model.get', spec);
       if (fresh) Object.assign(this, fresh);
@@ -661,7 +661,7 @@
   const modelMethod = (spec, name, keyOf) =>
     async (...args) => {
       const target = keyOf();
-      const out = await call('model.call', { model: spec.model, table: spec.table }, target ? target[spec.key] : null, name, args);
+      const out = await call('model.call', { model: spec.model, table: spec.table }, target ? target[spec.recordKey] : null, name, args);
       if (target && out.record) Object.assign(target, out.record);
       return fromHost(out.value);
     };
@@ -681,7 +681,7 @@
     if (row === null || row === undefined) return null;
     const instance = Object.create(ModelRecord.prototype);
     Object.defineProperty(instance, '__model', {
-      value: { model: spec.model, table: spec.table, key: spec.key },
+      value: { model: spec.model, table: spec.table, key: spec.key, recordKey: spec.recordKey || spec.key },
       enumerable: false,
     });
     Object.assign(instance, row);
@@ -1042,7 +1042,7 @@
     let user = null;
     const as = options.as;
     if (as !== undefined && as !== null) {
-      if (as instanceof ModelRecord) user = { model: as.__model.model, key: as[as.__model.key] };
+      if (as instanceof ModelRecord) user = { model: as.__model.model, key: as[as.__model.recordKey] };
       else user = { model: null, key: as };
     }
     const sent = {
@@ -1069,7 +1069,7 @@
   // the way the queue stores it.
   const keyed = (payload) => {
     const keyOf = (value) =>
-      value instanceof ModelRecord ? value[value.__model.key] : Array.isArray(value) ? value.map(keyOf) : value;
+      value instanceof ModelRecord ? value[value.__model.recordKey] : Array.isArray(value) ? value.map(keyOf) : value;
     if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return payload;
     return Object.fromEntries(Object.entries(payload).map(([field, value]) => [field, keyOf(value)]));
   };
@@ -1082,7 +1082,7 @@
   });
   const recipients = (to) =>
     (Array.isArray(to) ? to : [to]).map((one) =>
-      one instanceof ModelRecord ? { model: one.__model.model, key: one[one.__model.key] } : { model: null, key: one },
+      one instanceof ModelRecord ? { model: one.__model.model, key: one[one.__model.recordKey] } : { model: null, key: one },
     );
   const notify = (to, name, data = {}, options = {}) =>
     call('notification.send', String(name), recipients(to), keyed(data), Boolean(options.queue));
@@ -1244,6 +1244,7 @@
           model: model.name,
           table: model.table,
           key: model.key,
+          recordKey: model.recordKey || model.key,
           secret: model.secretColumns,
           relations: model.relations,
           hasFactory: model.hasFactory,

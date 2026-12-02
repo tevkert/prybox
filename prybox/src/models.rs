@@ -24,6 +24,8 @@ pub trait PryModel: Model + serde::Serialize {
     const NAME: &'static str;
     /// The key column.
     const KEY: &'static str;
+    /// The key's field in the model's JSON, which `#[column(..)]` or serde may name otherwise.
+    const RECORD_KEY: &'static str = Self::KEY;
     /// Columns whose values the model never shows: `PasswordHash`, `RememberToken`, `Encrypted`.
     const SECRET_COLUMNS: &'static [&'static str];
     /// The relations `with(..)` can load, by name.
@@ -81,12 +83,6 @@ pub trait PryModel: Model + serde::Serialize {
     fn __pry_with_count(query: Builder<Self>, relation: &str) -> laravel::Result<Builder<Self>> {
         let _ = query;
         Err(laravel::Error::msg(format!("`{}` can't count `{relation}`", Self::NAME)))
-    }
-
-    /// The count `with_count` read for the relation named `relation`.
-    fn __pry_count(&self, relation: &str) -> Option<u64> {
-        let _ = relation;
-        None
     }
 
     /// Whether requests can sign in as this model, because it implements `Authenticatable`.
@@ -196,6 +192,8 @@ pub struct ModelOps {
     /// The connection the model's queries run on, or `None` for the default one.
     pub(crate) connection: Option<&'static str>,
     pub(crate) key: &'static str,
+    /// The key's field in a record.
+    pub(crate) record_key: &'static str,
     pub(crate) secret_columns: &'static [&'static str],
     pub(crate) relations: &'static [&'static str],
     pub(crate) columns: &'static [&'static str],
@@ -251,6 +249,7 @@ pub fn ops<M: PryModel>() -> ModelOps {
         table: M::META.table,
         connection: M::META.connection,
         key: M::KEY,
+        record_key: M::RECORD_KEY,
         secret_columns: M::SECRET_COLUMNS,
         relations: M::RELATIONS,
         columns: M::COLUMNS,
@@ -317,18 +316,6 @@ fn counted<M: PryModel>(mut query: Builder<M>, counts: &[String]) -> laravel::Re
     Ok(query)
 }
 
-/// A model as JSON, with a `<relation>_count` field for each counted relation, as Laravel names it.
-fn shown<M: PryModel>(model: &M, counts: &[String]) -> laravel::Result<Json> {
-    let mut json = to_json(model)?;
-    if let Json::Object(fields) = &mut json {
-        for relation in counts {
-            if let Some(count) = model.__pry_count(relation) {
-                fields.insert(format!("{relation}_count"), Json::from(count));
-            }
-        }
-    }
-    Ok(json)
-}
 
 fn known_relation<M: PryModel>(relation: &str) -> laravel::Result<()> {
     if M::RELATIONS.contains(&relation) {
@@ -358,7 +345,7 @@ fn pages<M: PryModel>(plan: Plan, loads: Loads, paging: Paging, size: u64) -> Pa
         let loads = loads.clone();
         async move {
             load_relations(&mut models, &loads.with).await?;
-            models.iter().map(|model| shown(model, &loads.counts)).collect()
+            models.iter().map(to_json).collect()
         }
     }))
 }
@@ -372,7 +359,7 @@ async fn load_relations<M: PryModel>(models: &mut Vec<M>, with: &[String]) -> la
 }
 
 async fn get<M: PryModel>(plan: Plan, loads: Loads) -> laravel::Result<Vec<Json>> {
-    load::<M>(plan, &loads).await?.iter().map(|model| shown(model, &loads.counts)).collect()
+    load::<M>(plan, &loads).await?.iter().map(to_json).collect()
 }
 
 /// Update each model the plan matches, one at a time, so each runs its hooks and events.
@@ -409,7 +396,7 @@ pub mod support {
     /// Fails when the value has no key, or no row has that key.
     pub async fn find<M: PryModel>(value: Json, function: &str, param: &str) -> laravel::Result<M> {
         let key = match value {
-            Json::Object(mut fields) => fields.remove(M::KEY).unwrap_or(Json::Null),
+            Json::Object(mut fields) => fields.remove(M::RECORD_KEY).unwrap_or(Json::Null),
             other => other,
         };
         if key.is_null() {
@@ -419,12 +406,13 @@ pub mod support {
                 M::KEY
             )));
         }
-        // A key too large for JavaScript arrives as its digits...
-        let key = match &key {
-            Json::String(text) => crate::exact::large_integer(text).unwrap_or(key),
-            _ => key,
+        // As the key's own type, so digits become a number only for an integer key, such as a
+        // 64-bit ID JavaScript couldn't hold, and stay text for a text key...
+        let condition = match crate::exact::deserialize::<<M as laravel::model::Model>::Key>(key.clone()) {
+            Ok(typed) => laravel::db::col(M::KEY).eq(typed),
+            Err(_) => laravel::db::col(M::KEY).eq(crate::convert::bind(&key)),
         };
-        let found = M::__query().filter(laravel::db::col(M::KEY).eq(crate::convert::bind(&key))).first().await?;
+        let found = M::__query().filter(condition).first().await?;
         found.ok_or_else(|| laravel::Error::msg(format!("{function}(): no `{}` with {} {key}", M::NAME, M::KEY)))
     }
 
