@@ -250,13 +250,20 @@ fn stable_link(executable: &Path) -> Result<PathBuf, String> {
     }
 
     std::fs::create_dir_all(&directory).map_err(|error| format!("can't create {}: {error}", directory.display()))?;
-    let _ = std::fs::remove_file(&link);
-    if std::fs::hard_link(executable, &link).is_err() {
-        std::fs::copy(executable, &link).map_err(|error| format!("can't copy the binary to {}: {error}", link.display()))?;
+    // Made under a name of this process's own, then renamed over the link, so two launches at
+    // once never write to a link the other made, which may be the binary itself...
+    let staged = directory.join(format!("{}.{}", executable.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    let _ = std::fs::remove_file(&staged);
+    if std::fs::hard_link(executable, &staged).is_err() {
+        std::fs::copy(executable, &staged).map_err(|error| format!("can't copy the binary to {}: {error}", staged.display()))?;
         let modified = std::fs::metadata(executable).and_then(|metadata| metadata.modified());
-        if let (Ok(modified), Ok(file)) = (modified, std::fs::File::options().write(true).open(&link)) {
+        if let (Ok(modified), Ok(file)) = (modified, std::fs::File::options().write(true).open(&staged)) {
             let _ = file.set_modified(modified);
         }
+    }
+    if let Err(error) = std::fs::rename(&staged, &link) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(format!("can't place the binary at {}: {error}", link.display()));
     }
     Ok(link)
 }

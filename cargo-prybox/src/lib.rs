@@ -17,6 +17,63 @@ pub fn mirrored_features<S: AsRef<str>>(features: &[S]) -> Vec<String> {
         .collect()
 }
 
+/// The mirrored features each of the app's own `[features]` enables on laravel-rust, as
+/// `(app feature, mirrored feature)`, when that app feature doesn't enable it on prybox too.
+/// `laravel` is the dependency's name in the manifest, which a rename may change.
+#[must_use]
+pub fn app_feature_drift(features: &serde_json::Map<String, serde_json::Value>, laravel: &str) -> Vec<(String, String)> {
+    let mut drift = Vec::new();
+    for (feature, enables) in features {
+        let enables: Vec<&str> = enables.as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
+        for mirrored in MIRRORED_FEATURES {
+            let on = |dependency: &str| {
+                enables.iter().any(|entry| *entry == format!("{dependency}/{mirrored}") || *entry == format!("{dependency}?/{mirrored}"))
+            };
+            if on(laravel) && !on("prybox") {
+                drift.push((feature.clone(), (*mirrored).to_owned()));
+            }
+        }
+    }
+    drift
+}
+
+/// `manifest` with `"prybox/<feature>"` added after `"<laravel>/<feature>"` in the app feature
+/// `app_feature`, or `None` when that entry isn't there to follow.
+#[must_use]
+pub fn add_app_feature(manifest: &str, app_feature: &str, laravel: &str, feature: &str) -> Option<String> {
+    let section = manifest.find("\n[features]").map(|at| at + 1).or_else(|| manifest.starts_with("[features]").then_some(0))?;
+    let body = section + "[features]".len();
+    let end = manifest[body..].find("\n[").map_or(manifest.len(), |at| body + at);
+    // The feature's own `name = [..]`, up to the next key...
+    let key = manifest[body..end].lines().scan(body, |offset, line| {
+        let start = *offset;
+        *offset += line.len() + 1;
+        Some((start, line))
+    });
+    let mut start = None;
+    let mut stop = end;
+    for (at, line) in key {
+        let name = line.split('=').next().unwrap_or("").trim().trim_matches('"');
+        if line.contains('=') && !line.trim_start().starts_with('"') && !line.trim_start().starts_with('#') {
+            if start.is_some() {
+                stop = at;
+                break;
+            }
+            if name == app_feature {
+                start = Some(at);
+            }
+        }
+    }
+    let start = start?;
+    for entry in [format!("\"{laravel}/{feature}\""), format!("\"{laravel}?/{feature}\"")] {
+        if let Some(at) = manifest[start..stop].find(&entry) {
+            let insert = start + at + entry.len();
+            return Some(format!("{}, \"prybox/{feature}\"{}", &manifest[..insert], &manifest[insert..]));
+        }
+    }
+    None
+}
+
 /// How prybox's features differ from the ones the app needs: those to add, and mirrored features
 /// prybox still enables that the app's `laravel-rust` dropped.
 #[must_use]
@@ -52,8 +109,15 @@ pub fn add_discover_macro(source: &str) -> SourceEdit {
 }
 
 fn add_macro(source: &str, name: &str, comment: &str) -> SourceEdit {
-    if find_code(source, &format!("{name}!("), 0).is_some() {
-        return SourceEdit::AlreadyInstalled;
+    // `discover!(`, not `other_discover!(`...
+    let needle = format!("{name}!(");
+    let mut from = 0;
+    while let Some(at) = find_code(source, &needle, from) {
+        let before = source[..at].chars().next_back();
+        if !before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            return SourceEdit::AlreadyInstalled;
+        }
+        from = at + needle.len();
     }
     let mut edited = source.trim_end().to_owned();
     edited.push_str(&format!("\n\n// {comment}\nprybox::{name}!();\n"));
@@ -178,6 +242,12 @@ pub fn add_provider(source: &str, provider: &str) -> SourceEdit {
     SourceEdit::Edited { source: edited, change: "added a `.with_providers(..)` call after `Application::configure()`".into() }
 }
 
+/// Whether code (not a comment or string) calls `Application::configure()`.
+#[must_use]
+pub fn mentions_configure(source: &str) -> bool {
+    find_code(source, "Application::configure()", 0).is_some()
+}
+
 /// Whether code (not a comment or string) already registers prybox's service provider, in any
 /// form: `prybox::Prybox::provider()`, `Prybox::configure()`, the provider type, or a helper that
 /// returns a `PryboxBuilder`. Other uses, such as `#[prybox::expose]` or `prybox::discover!()`,
@@ -189,9 +259,10 @@ pub fn mentions_prybox(source: &str) -> bool {
         .any(|needle| find_code(source, needle, 0).is_some())
 }
 
-/// Add the provider inside the first `.with_providers(|name| { .. })` block after `from`.
+/// Add the provider inside the first `.with_providers(|name| { .. })` block of the chain that
+/// starts at `from`, not one in a later function.
 fn add_to_existing_block(source: &str, from: usize, provider: &str) -> Option<SourceEdit> {
-    let call = find_code(source, ".with_providers(", from)?;
+    let call = find_code(source, ".with_providers(", from).filter(|call| *call < chain_end(source, from))?;
     let mut position = call + ".with_providers(".len();
     let skip_whitespace = |position: &mut usize| {
         while source[*position..].starts_with(char::is_whitespace) {
@@ -245,7 +316,33 @@ fn add_to_existing_block(source: &str, from: usize, provider: &str) -> Option<So
     Some(SourceEdit::Edited { source: edited, change: format!("added `{statement}` to the existing `.with_providers(..)` block") })
 }
 
-/// The position of `needle` at or after `from`, skipping matches inside comments and strings.
+/// Where the expression chain that starts at `from` ends: its `;`, or the `}` that closes the
+/// block it's in, outside comments, strings, and nested brackets.
+fn chain_end(source: &str, from: usize) -> usize {
+    let mut depth = 0usize;
+    let mut position = from;
+    while position < source.len() {
+        let Some(at) = ["(", ")", "[", "]", "{", "}", ";"]
+            .iter()
+            .filter_map(|token| find_code(source, token, position))
+            .min()
+        else {
+            break;
+        };
+        match &source[at..=at] {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" if depth > 0 => depth -= 1,
+            "}" => return at,
+            ";" if depth == 0 => return at,
+            _ => {}
+        }
+        position = at + 1;
+    }
+    source.len()
+}
+
+/// The position of `needle` at or after `from`, skipping matches inside comments, strings, raw
+/// strings, and character literals.
 fn find_code(source: &str, needle: &str, from: usize) -> Option<usize> {
     let bytes = source.as_bytes();
     let mut i = 0;
@@ -275,6 +372,28 @@ fn find_code(source: &str, needle: &str, from: usize) -> Option<usize> {
                     i += 1;
                 }
                 i += 1;
+            }
+            // `r"..."` and `r#"..."#`, which end only at a quote with as many `#`s...
+            b'r' if (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+                && matches!(bytes.get(i + 1), Some(b'"' | b'#')) =>
+            {
+                let hashes = bytes[i + 1..].iter().take_while(|byte| **byte == b'#').count();
+                if bytes.get(i + 1 + hashes) != Some(&b'"') {
+                    i += 1;
+                    continue;
+                }
+                let closing: Vec<u8> = std::iter::once(b'"').chain(std::iter::repeat_n(b'#', hashes)).collect();
+                let body = i + 2 + hashes;
+                i = bytes[body..].windows(closing.len()).position(|window| window == closing).map_or(bytes.len(), |at| body + at + closing.len());
+            }
+            // A character literal, such as `'"'` or `'\''`; a lifetime has no closing quote...
+            b'\'' => {
+                let literal = if bytes.get(i + 1) == Some(&b'\\') {
+                    bytes[i + 2..].iter().take(10).position(|byte| *byte == b'\'').map(|at| i + 2 + at + 1)
+                } else {
+                    source.get(i + 1..).and_then(|rest| rest.chars().next()).map(|c| i + 1 + c.len_utf8()).filter(|end| bytes.get(*end) == Some(&b'\'')).map(|end| end + 1)
+                };
+                i = literal.unwrap_or(i + 1);
             }
             _ => i += 1,
         }
@@ -336,6 +455,38 @@ mod tests {
 }
 "#
         );
+    }
+
+    #[test]
+    fn reads_code_past_literals_and_into_the_right_chain() {
+        assert!(!mentions_configure("//! See main.rs for Application::configure().\nfn x() {}"));
+        assert_eq!(find_code("let q = '\"'; let s = r#\"a\"b\"#; Application::configure()", "Application", 0), Some(31));
+        assert_eq!(find_code("fn f<'a>(x: &'a str) { Application::configure() }", "Application", 0), Some(23));
+        assert_eq!(add_macro("other_discover!();", "discover", "x"), SourceEdit::Edited {
+            source: "other_discover!();\n\n// x\nprybox::discover!();\n".into(),
+            change: "added `prybox::discover!();`".into(),
+        });
+        // A later function's `.with_providers(..)` isn't the app's...
+        let source = "pub fn configure() -> B {\n    Application::configure()\n        .with_routing(r)\n}\n\n#[cfg(test)]\nfn test_configure() -> B {\n    Application::configure()\n        .with_providers(|providers| {\n            providers.add(x());\n        })\n}\n";
+        let SourceEdit::Edited { source: edited, .. } = add_provider(source, "prybox::Prybox::provider()") else { panic!() };
+        let first = edited.find("prybox::Prybox::provider()").unwrap();
+        assert!(first < edited.find("test_configure").unwrap(), "{edited}");
+    }
+
+    #[test]
+    fn mirrors_drivers_the_apps_own_features_enable() {
+        let manifest = "[package]\nname = \"app\"\n\n[features]\ndefault = [\"sqlite\"]\nsqlite = [\"laravel-rust/database-sqlite\"]\npg = [\n    \"laravel-rust/database-postgres\",\n    \"prybox/database-postgres\",\n]\n\n[dependencies]\n";
+        let features: serde_json::Map<String, serde_json::Value> = serde_json::from_value(serde_json::json!({
+            "default": ["sqlite"],
+            "sqlite": ["laravel-rust/database-sqlite"],
+            "pg": ["laravel-rust/database-postgres", "prybox/database-postgres"],
+        }))
+        .unwrap();
+        assert_eq!(app_feature_drift(&features, "laravel-rust"), [("sqlite".to_owned(), "database-sqlite".to_owned())]);
+        let edited = add_app_feature(manifest, "sqlite", "laravel-rust", "database-sqlite").unwrap();
+        assert!(edited.contains("sqlite = [\"laravel-rust/database-sqlite\", \"prybox/database-sqlite\"]"), "{edited}");
+        assert!(edited.contains("pg = [\n    \"laravel-rust/database-postgres\",\n    \"prybox/database-postgres\",\n]"), "{edited}");
+        assert_eq!(add_app_feature(manifest, "missing", "laravel-rust", "database-sqlite"), None);
     }
 
     #[test]

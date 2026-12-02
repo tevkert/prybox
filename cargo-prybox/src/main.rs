@@ -119,6 +119,10 @@ fn install(options: Options) -> Result<(), String> {
     };
     let package = package_of(&manifest)?;
     let name = package["name"].as_str().unwrap_or("the app").to_owned();
+    // The agent files go where the user pointed, such as a workspace's root; the dependency and
+    // the code edits go to the app's own package, which a workspace manifest may only name...
+    let workspace_root = manifest.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let manifest = package["manifest_path"].as_str().map_or(manifest, PathBuf::from);
 
     let dependencies = package["dependencies"].as_array().cloned().unwrap_or_default();
     let laravel = dependencies
@@ -127,6 +131,9 @@ fn install(options: Options) -> Result<(), String> {
         .ok_or_else(|| {
             format!("`{name}` doesn't depend on `laravel-rust`, so it isn't a Laravel for Rust app ({})", manifest.display())
         })?;
+    let laravel_name = laravel["rename"].as_str().unwrap_or("laravel-rust").to_owned();
+    let app_features = package["features"].as_object().cloned().unwrap_or_default();
+    let app_drift = cargo_prybox::app_feature_drift(&app_features, &laravel_name);
     let laravel_features: Vec<String> = laravel["features"]
         .as_array()
         .map(|features| features.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect())
@@ -146,6 +153,13 @@ fn install(options: Options) -> Result<(), String> {
         // Keep prybox's features in step with the app's, such as after switching database
         // driver or adding Redis...
         let (missing, stale) = feature_drift(&features, &prybox_features);
+        // ...a driver an app feature turns on is the app feature's business, not stale...
+        let enabled_by_app = |feature: &String| {
+            app_features.values().flat_map(|enables| enables.as_array().into_iter().flatten()).filter_map(|entry| entry.as_str()).any(|entry| {
+                entry == format!("{laravel_name}/{feature}") || entry == format!("{laravel_name}?/{feature}")
+            })
+        };
+        let stale: Vec<String> = stale.into_iter().filter(|feature| !enabled_by_app(feature)).collect();
         if missing.is_empty() {
             println!("  ✓ Cargo.toml already depends on prybox");
         } else {
@@ -208,6 +222,27 @@ fn install(options: Options) -> Result<(), String> {
         }
         let features = if features.is_empty() { String::new() } else { format!(" with features {}", features.join(", ")) };
         println!("  ✓ {} the prybox dependency{features}", if options.dry_run { "would add" } else { "added" });
+    }
+
+    // The drivers the app's own features turn on, which prybox needs in the same features...
+    if !app_drift.is_empty() {
+        let text = std::fs::read_to_string(&manifest).map_err(|error| format!("can't read Cargo.toml: {error}"))?;
+        let mut edited = text.clone();
+        for (app_feature, feature) in &app_drift {
+            match cargo_prybox::add_app_feature(&edited, app_feature, &laravel_name, feature) {
+                Some(next) => {
+                    edited = next;
+                    println!(
+                        "  ✓ {}\"prybox/{feature}\" to the app's `{app_feature}` feature, beside laravel-rust's",
+                        if options.dry_run { "would add " } else { "added " }
+                    );
+                }
+                None => println!("  - add \"prybox/{feature}\" to the app's `{app_feature}` feature, which enables laravel-rust's"),
+            }
+        }
+        if edited != text && !options.dry_run {
+            std::fs::write(&manifest, edited).map_err(|error| format!("can't write Cargo.toml: {error}"))?;
+        }
     }
 
     // 2. The provider...
@@ -284,7 +319,7 @@ fn install(options: Options) -> Result<(), String> {
         .to_owned();
 
     // 4. The agent skill...
-    let skill_file = root.join(".agents/skills/prybox/SKILL.md");
+    let skill_file = workspace_root.join(".agents/skills/prybox/SKILL.md");
     let fresh = agent_skill(&binary, command);
     let existing = std::fs::read_to_string(&skill_file).ok();
     let would = if options.dry_run { "would have " } else { "" };
@@ -295,7 +330,7 @@ fn install(options: Options) -> Result<(), String> {
         ),
         update => {
             if !options.dry_run {
-                std::fs::create_dir_all(skill_file.parent().unwrap_or(&root)).map_err(|error| error.to_string())?;
+                std::fs::create_dir_all(skill_file.parent().unwrap_or(&workspace_root)).map_err(|error| error.to_string())?;
                 std::fs::write(&skill_file, &fresh).map_err(|error| format!("can't write the agent skill: {error}"))?;
             }
             if update == cargo_prybox::SkillUpdate::Write {
@@ -305,7 +340,7 @@ fn install(options: Options) -> Result<(), String> {
             }
         }
     }
-    let agents_file = root.join("AGENTS.md");
+    let agents_file = workspace_root.join("AGENTS.md");
     if let Ok(agents) = std::fs::read_to_string(&agents_file) {
         match add_agents_note(&agents) {
             SourceEdit::Edited { source: edited, change } => {
@@ -347,8 +382,9 @@ fn find_configure_source(package: &Json) -> Result<PathBuf, String> {
         })
 }
 
+/// Whether code in the file, not a comment or a string, calls `Application::configure()`.
 fn contains_configure(path: &Path) -> bool {
-    std::fs::read_to_string(path).is_ok_and(|source| source.contains("Application::configure()"))
+    std::fs::read_to_string(path).is_ok_and(|source| cargo_prybox::mentions_configure(&source))
 }
 
 /// Print the lines the edit added, with a `+`, so the user sees exactly what changed.
