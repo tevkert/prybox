@@ -180,7 +180,7 @@ pub fn add_provider(source: &str, provider: &str) -> SourceEdit {
 
 /// Whether code (not a comment or string) already registers prybox's service provider, in any
 /// form: `prybox::Prybox::provider()`, `Prybox::configure()`, the provider type, or a helper that
-/// returns a `PryboxBuilder`. Other uses, such as `#[prybox::expose]` or `prybox::models!()`,
+/// returns a `PryboxBuilder`. Other uses, such as `#[prybox::expose]` or `prybox::discover!()`,
 /// don't count: they need the provider too.
 #[must_use]
 pub fn mentions_prybox(source: &str) -> bool {

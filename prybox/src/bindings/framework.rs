@@ -25,7 +25,8 @@ pub(super) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         }
         "sleep" => {
             let millis: f64 = args.get_or(0, 0.0)?;
-            tokio::time::sleep(Duration::from_secs_f64(millis.max(0.0) / 1000.0)).await;
+            // `sleep(Infinity)` sleeps until the timeout, as long as a Duration goes...
+            tokio::time::sleep(Duration::try_from_secs_f64(millis.max(0.0) / 1000.0).unwrap_or(Duration::MAX)).await;
             Ok(Json::Null)
         }
 

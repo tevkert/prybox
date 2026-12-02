@@ -166,7 +166,10 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
         config.starting_mode(&environment)
     };
     let timeout = match args.timeout {
-        Some(seconds) if seconds > 0.0 => Some(Duration::from_secs_f64(seconds)),
+        Some(seconds) if seconds > 0.0 => Some(
+            Duration::try_from_secs_f64(seconds)
+                .map_err(|_| laravel::Error::msg(format!("--timeout {seconds} isn't a number of seconds prybox can wait")))?,
+        ),
         Some(_) => None,
         None => config.default_timeout,
     };

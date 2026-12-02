@@ -48,26 +48,33 @@ fn rejected_integer(error: &str) -> Option<&str> {
     large_integer(text).is_some().then_some(text)
 }
 
-/// `value` with each string equal to `text` made the integer it spells, or `None` when it has none.
-fn with_integer(value: &Json, text: &str) -> Option<Json> {
-    fn restore(value: &mut Json, text: &str, number: &Json) -> bool {
-        match value {
-            Json::String(string) if string == text => {
-                *value = number.clone();
+/// Make each string under `value` that `convert` picks the integer it spells. Returns whether
+/// any changed.
+fn restore(value: &mut Json, convert: &impl Fn(&str) -> bool) -> bool {
+    match value {
+        Json::String(text) if convert(text) => match large_integer(text) {
+            Some(number) => {
+                *value = number;
                 true
             }
-            Json::Array(items) => items.iter_mut().fold(false, |changed, item| restore(item, text, number) | changed),
-            Json::Object(fields) => fields.values_mut().fold(false, |changed, field| restore(field, text, number) | changed),
-            _ => false,
-        }
+            None => false,
+        },
+        Json::Array(items) => items.iter_mut().fold(false, |changed, item| restore(item, convert) | changed),
+        Json::Object(fields) => fields.values_mut().fold(false, |changed, field| restore(field, convert) | changed),
+        _ => false,
     }
-    let number = large_integer(text)?;
-    let mut copy = value.clone();
-    restore(&mut copy, text, &number).then_some(copy)
 }
 
-/// How many large integers one value may hold that a retry turns back into numbers.
-const RETRIES: usize = 32;
+/// How many retries a value gets: one per large-integer string in it, since each retry turns at
+/// least one into a number.
+fn retries(value: &Json) -> usize {
+    match value {
+        Json::String(text) => usize::from(large_integer(text).is_some()),
+        Json::Array(items) => items.iter().map(retries).sum(),
+        Json::Object(fields) => fields.values().map(retries).sum(),
+        _ => 0,
+    }
+}
 
 /// Build a `T` from a script's value with `attempt`, such as Laravel's own `Queueable::__restore`.
 /// Where it rejects a string of digits because it wanted a number, the string is a 64-bit ID that
@@ -86,12 +93,15 @@ where
 {
     let mut current = value;
     let mut first = None;
-    for _ in 0..=RETRIES {
+    for _ in 0..=retries(&current) {
         let error = match attempt(current.clone()).await {
             Ok(built) => return Ok(built),
             Err(error) => error,
         };
-        let next = rejected_integer(&format!("{error:#}")).and_then(|text| with_integer(&current, text));
+        let next = rejected_integer(&format!("{error:#}")).and_then(|text| {
+            let mut next = current.clone();
+            restore(&mut next, &|string| string == text).then_some(next)
+        });
         first.get_or_insert(error);
         match next {
             Some(next) => current = next,
@@ -102,9 +112,10 @@ where
 }
 
 /// Deserialize a script's value. Where the destination rejects a string of digits because it
-/// wanted a number, at that exact place, the string is a 64-bit ID that crossed into JavaScript as
-/// digits, and is made a number again. Every other string stays a string, even one with the same
-/// digits.
+/// wanted a number, the string is a 64-bit ID that crossed into JavaScript as digits, and is made
+/// a number again: at the exact place the error names, so another string with the same digits
+/// stays a string. Where the error names only the object around it, as with `#[serde(flatten)]`
+/// and tagged or untagged enums, the strings under that object change.
 ///
 /// # Errors
 ///
@@ -112,12 +123,12 @@ where
 pub(crate) fn deserialize<T: serde::de::DeserializeOwned>(value: Json) -> Result<T, serde_json::Error> {
     let mut current = value;
     let mut first = None;
-    for _ in 0..=RETRIES {
+    for _ in 0..=retries(&current) {
         let error = match serde_path_to_error::deserialize(&current) {
             Ok(built) => return Ok(built),
             Err(error) => error,
         };
-        let next = rejected_integer(&error.inner().to_string()).and_then(|text| at_path(&current, error.path(), text));
+        let next = at_path(&current, error.path(), rejected_integer(&error.inner().to_string()));
         first.get_or_insert(error.into_inner());
         match next {
             Some(next) => current = next,
@@ -127,25 +138,36 @@ pub(crate) fn deserialize<T: serde::de::DeserializeOwned>(value: Json) -> Result
     Err(first.expect("the loop ran at least once"))
 }
 
-/// `value` with the string `text` at `path` made the integer it spells, or `None` when the path
-/// doesn't lead to that string. A path through an enum variant, which the JSON doesn't spell the
-/// same way, falls back to every string with those digits.
-fn at_path(value: &Json, path: &serde_path_to_error::Path, text: &str) -> Option<Json> {
+/// `value` with large-integer strings made numbers where `path` leads: the rejected string `text`
+/// itself, or, where the path stops at an object or array (an enum variant, a flattened or tagged
+/// struct), the strings under it equal to `text`, or all of them when the error named no string
+/// (an untagged enum). `None` when nothing changed.
+fn at_path(value: &Json, path: &serde_path_to_error::Path, text: Option<&str>) -> Option<Json> {
     use serde_path_to_error::Segment;
     let mut copy = value.clone();
     let mut target = &mut copy;
     for segment in path.iter() {
+        let found = match (segment, &*target) {
+            (Segment::Seq { index }, Json::Array(items)) => *index < items.len(),
+            (Segment::Map { key }, Json::Object(fields)) => fields.contains_key(key),
+            _ => false,
+        };
+        if !found {
+            break;
+        }
         target = match (segment, target) {
-            (Segment::Seq { index }, Json::Array(items)) => items.get_mut(*index)?,
+            (Segment::Seq { index }, Json::Array(items)) => &mut items[*index],
             (Segment::Map { key }, Json::Object(fields)) => fields.get_mut(key)?,
-            _ => return with_integer(value, text),
+            _ => return None,
         };
     }
-    if target.as_str() != Some(text) {
-        return None;
-    }
-    *target = large_integer(text)?;
-    Some(copy)
+    let changed = match (&*target, text) {
+        (Json::String(string), Some(text)) => string == text && restore(target, &|_| true),
+        (Json::String(_), None) => false,
+        (_, Some(text)) => restore(target, &|string| string == text),
+        (_, None) => restore(target, &|_| true),
+    };
+    changed.then_some(copy)
 }
 
 #[cfg(test)]
@@ -219,5 +241,44 @@ mod exact_integer_tests {
         assert_eq!((args.reference.as_str(), args.context), ("9007199254740993", json!(["9007199254740993"])));
         let error = deserialize::<Args>(json!({ "id": "abc", "parent": null, "reference": "", "context": null })).unwrap_err();
         assert!(error.to_string().contains("\"abc\""), "{error}");
+    }
+
+    #[test]
+    fn reaches_large_integers_serde_buffers() {
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        struct Inner {
+            id: i64,
+        }
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        struct Flattened {
+            #[serde(flatten)]
+            inner: Inner,
+            note: String,
+        }
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        #[serde(tag = "kind")]
+        enum Tagged {
+            Book { id: i64 },
+        }
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        #[serde(untagged)]
+        enum Untagged {
+            Id { id: i64 },
+        }
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        enum External {
+            Book { id: i64 },
+        }
+        let id = "9007199254740993";
+        let flattened: Flattened = deserialize(json!({ "id": id, "note": "x" })).unwrap();
+        assert_eq!(flattened.inner.id, 9_007_199_254_740_993);
+        assert_eq!(deserialize::<Tagged>(json!({ "kind": "Book", "id": id })).unwrap(), Tagged::Book { id: 9_007_199_254_740_993 });
+        assert_eq!(deserialize::<Untagged>(json!({ "id": id })).unwrap(), Untagged::Id { id: 9_007_199_254_740_993 });
+        // An enum's variant keeps a string beside it with the same digits a string...
+        let (external, note): (External, String) = deserialize(json!([{ "Book": { "id": id } }, id])).unwrap();
+        assert_eq!((external, note.as_str()), (External::Book { id: 9_007_199_254_740_993 }, id));
+        // ...and a list of IDs converts whatever its length.
+        let ids: Vec<i64> = deserialize(Json::Array((0..40).map(|n| json!((9_007_199_254_740_993_i64 + n).to_string())).collect())).unwrap();
+        assert_eq!(ids.len(), 40);
     }
 }

@@ -877,7 +877,7 @@ async fn services_macro_finds_container_services(app: Application) {
         eval(&app, "Object.keys(Catalog)").await,
         json!(["check", "loanCount", "options", "rank", "sameAuthor", "search", "searches", "tally"]),
         "pub &self methods scripts can call; not &mut self, pub(crate), skip, or parameters serde can't read \
-         (`rank` takes the catalog's own `Value`, which only looks like one)"
+         (`rank` takes the catalog's own `Value`, which only looks like one; `raw` is unsafe)"
     );
     assert_eq!(eval(&app, r#"await Catalog.search("u")"#).await, json!(["Dune", "Ulysses"]));
     assert_eq!(eval(&app, r#"await Catalog.search("u", 1)"#).await, json!(["Dune"]));
@@ -1229,7 +1229,7 @@ async fn named_connections_follow_the_guards(app: Application) {
         &["--dry-run"],
     )
     .await;
-    assert_eq!(code, 1);
+    assert_eq!((code, report["error"]["name"].clone()), (3, json!("DryRunError")), "{report}");
     assert!(report["error"]["message"].as_str().unwrap().contains(r#"db.connection("archive")"#), "{report}");
 
     let rolled_back = r#"await db.connection("reporting").transaction(async (c) => {
@@ -1706,6 +1706,16 @@ async fn databases_enforce_the_session_modes(app: Application) {
     assert_eq!((code, report["result"].clone()), (0, json!(1)), "read-only, on a named connection: {report}");
     let (code, report) = pry_json(&app, r#"await db.connection("reporting").scalar("pragma query_only(0)")"#, &["--read-only"]).await;
     assert_eq!(code, 3, "a pragma that sets with parentheses is a write: {report}");
+    // A connection the session can't hold a transaction on yet, here first named inside
+    // db.transaction, is refused rather than read without one...
+    let hidden = r#"const name = ["arch", "ive"].join(""); await db.transaction(async () => db.connection(name).scalar("select 1"))"#;
+    let (code, report) = pry_json(&app, hidden, &["--read-only"]).await;
+    assert_eq!(code, 3, "{report}");
+    assert!(report["error"]["message"].as_str().unwrap().contains("later runs open one from the start"), "{report}");
+    // ...and SQL that databases read differently, such as with a comment, is refused too.
+    let (code, report) = pry_json(&app, r#"await db.scalar("select 1 -- note")"#, &["--read-only"]).await;
+    assert_eq!(code, 3, "{report}");
+    assert!(report["error"]["message"].as_str().unwrap().contains("read differently"), "{report}");
 
     let timeout = match driver.as_str().unwrap() {
         "PostgreSQL" => Some(("show statement_timeout", json!("5s"))),
@@ -1765,7 +1775,10 @@ async fn sessions_keep_their_transactions(app: Application) {
     let (code, report) = pry_json(&app, r#"await db.execute("create table dry_run_probe (x integer)")"#, &["--dry-run"]).await;
     if matches!(driver.as_str().unwrap(), "MySQL" | "MariaDB") {
         assert_eq!(code, 3, "{report}");
-        assert!(report["error"]["message"].as_str().unwrap().contains("commit the transaction before running it"), "{report}");
+        assert!(report["error"]["message"].as_str().unwrap().contains("it can commit the transaction"), "{report}");
+        // Their settings outlive the rollback, and `autocommit` can commit...
+        let (code, report) = pry_json(&app, r#"await db.execute("SET autocommit = 0")"#, &["--dry-run"]).await;
+        assert_eq!(code, 3, "{report}");
     } else {
         assert_eq!(code, 0, "{report}");
         assert!(!eval(&app, "await db.tables()").await.as_array().unwrap().contains(&json!("dry_run_probe")), "the DDL rolled back");
@@ -1962,6 +1975,22 @@ fn serve_answers_every_request_after_a_failed_reset() {
 }
 
 #[test]
+fn serve_refuses_timeouts_it_cant_wait_and_keeps_include_logs_out() {
+    let include = std::env::temp_dir().join(format!("prybox-logs-{}.js", std::process::id()));
+    std::fs::write(&include, r#"console.log("from the include")"#).unwrap();
+    let input = [
+        r#"{"id": 1, "code": "1", "timeout": 1e308}"#,
+        r#"{"id": 2, "code": "2", "mode": "read-only"}"#,
+    ]
+    .join("\n");
+    let (lines, code) = run_binary("serve-timeouts", &["pry", "--serve", "--write", "-i", include.to_str().unwrap()], &input, &[]);
+    let _ = std::fs::remove_file(&include);
+    assert_eq!(code, 0);
+    assert_eq!(lines[1]["error"]["name"], json!("ProtocolError"), "{lines:#?}");
+    assert_eq!((lines[2]["result"].clone(), lines[2]["logs"].clone()), (json!(2), json!([])), "{lines:#?}");
+}
+
+#[test]
 fn machine_output_reports_setup_failures_on_stdout() {
     let (lines, code) = run_binary("serve-missing", &["pry", "--serve", "-i", "/nonexistent/prybox.js"], "", &[]);
     assert_eq!(code, 1);
@@ -2027,7 +2056,8 @@ async fn discover_leaves_out_what_the_build_cant_reach(app: Application) {
     assert!(scopes.contains(&json!("admins")) && !scopes.iter().any(|scope| scope.as_str().unwrap().starts_with("testing")), "a cfg(test) scope: {user}");
     assert_eq!(eval(&app, r#"await Catalog.tally(["a", "b"], "x")"#).await, json!(3), "parameters named like the glue's variables");
     // An app type named `Value` builds, and fails only when a script passes one...
-    let (code, report) = pry_json(&app, "await Catalog.rank(1)", &[]).await;
+    seed(&app).await;
+    let (code, report) = pry_json(&app, "await Catalog.rank(1, 1)", &[]).await;
     assert_eq!(code, 1, "{report}");
     assert!(report["error"]["message"].as_str().unwrap().contains("doesn't implement serde's `Deserialize`"), "{report}");
 }

@@ -245,9 +245,9 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
                 session.set_timeout(None);
                 println!("Evaluations have no timeout.");
             }
-            seconds => match seconds.trim_end_matches('s').parse::<f64>() {
-                Ok(seconds) if seconds > 0.0 => {
-                    session.set_timeout(Some(Duration::from_secs_f64(seconds)));
+            seconds => match seconds.trim_end_matches('s').parse::<f64>().map(|seconds| (seconds, Duration::try_from_secs_f64(seconds))) {
+                Ok((seconds, Ok(timeout))) if seconds > 0.0 => {
+                    session.set_timeout(Some(timeout));
                     println!("Evaluations time out after {seconds}s.");
                 }
                 _ => println!("Usage: /timeout <seconds> or /timeout off"),

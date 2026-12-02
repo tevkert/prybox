@@ -175,10 +175,12 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
         };
         let slot = usize::from(strictness(mode));
         if matches!(op, "eval" | "describe") && sessions[slot].is_none() {
-            match start(mode).await {
+            let started = start(mode).await;
+            // What the --include files logged isn't the request's...
+            logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            match started {
                 Ok(session) => sessions[slot] = Some(session),
                 Err(message) => {
-                    logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
                     send(&failure(&id, "Error", message));
                     continue;
                 }
@@ -219,8 +221,12 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
                     send(&failure(&id, "ProtocolError", "an eval request needs `code`"));
                     continue;
                 };
-                let timeout = match request.timeout {
-                    Some(seconds) if seconds > 0.0 => Some(Duration::from_secs_f64(seconds)),
+                let timeout = match request.timeout.map(|seconds| (seconds, Duration::try_from_secs_f64(seconds))) {
+                    Some((seconds, Ok(timeout))) if seconds > 0.0 => Some(timeout),
+                    Some((seconds, Err(_))) if seconds > 0.0 => {
+                        send(&failure(&id, "ProtocolError", format!("`timeout` {seconds} isn't a number of seconds prybox can wait")));
+                        continue;
+                    }
                     Some(_) => None,
                     None => options.timeout,
                 };

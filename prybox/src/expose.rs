@@ -118,7 +118,7 @@ pub mod support {
     // picks the first that fits `T` by autoref specialization.
 
     /// A parameter of type `T`, on its way from the script.
-    pub struct Arg<T>(std::marker::PhantomData<T>);
+    pub struct Arg<T>(std::marker::PhantomData<fn() -> T>);
 
     impl<T> Arg<T> {
         #[must_use]

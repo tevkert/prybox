@@ -15,8 +15,8 @@ pub struct CatalogOptions {
 }
 
 /// A catalog's own value, named like `serde_json::Value` but not `Deserialize`, so scripts can see
-/// `Catalog.rank` but can't pass it one.
-pub struct Value(pub u64);
+/// `Catalog.rank` but can't pass it one. It isn't `Send` either.
+pub struct Value(pub std::rc::Rc<u64>);
 
 /// Finds books by title.
 #[singleton]
@@ -32,9 +32,18 @@ impl Catalog {
         args.len() + usize::from(app.is_some()) + usize::from(service.is_some())
     }
 
-    /// A rank for `value`.
-    pub fn rank(&self, value: Value) -> u64 {
-        value.0
+    /// A rank for `book` by `value`.
+    pub fn rank(&self, book: Book, value: Value) -> u64 {
+        u64::try_from(book.id).unwrap_or_default() + *value.0
+    }
+
+    /// Unsafe, so `discover!()` leaves it out: a script can't uphold what it requires.
+    ///
+    /// # Safety
+    ///
+    /// None needed; it only stands for one that would be.
+    pub unsafe fn raw(&self, n: u64) -> u64 {
+        n
     }
 
     /// Titles containing `term`, at most `limit` of them.

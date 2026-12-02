@@ -101,15 +101,18 @@ pub fn check(mode: Mode, effect: Effect, action: &str) -> Result<(), HostError> 
     }
 }
 
-/// The connections a dry run rolls back: those with a session transaction open, by name.
+/// A set of connection names: those with a session transaction open, or those a session has met.
 pub(crate) type Covered = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>;
 
 /// What the database guard knows about the evaluation running on a task.
 #[derive(Clone)]
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
 struct Scope {
     mode: Mode,
-    #[cfg_attr(not(feature = "database"), allow(dead_code))]
+    /// The connections with a session transaction to roll back.
     covered: Covered,
+    /// The connections the session has met, which later evaluations cover from the start.
+    known: Covered,
 }
 
 tokio::task_local! {
@@ -117,10 +120,10 @@ tokio::task_local! {
     static SCOPE: Scope;
 }
 
-/// Run `future` with `mode` visible to the database guard, which lets a dry run write only on
-/// `covered` connections.
-pub(crate) async fn scope<F: Future>(mode: Mode, covered: Covered, future: F) -> F::Output {
-    SCOPE.scope(Scope { mode, covered }, future).await
+/// Run `future` with `mode` visible to the database guard, which lets read-only and dry-run
+/// statements run only on `covered` connections, and adds any other it meets to `known`.
+pub(crate) async fn scope<F: Future>(mode: Mode, covered: Covered, known: Covered, future: F) -> F::Output {
+    SCOPE.scope(Scope { mode, covered, known }, future).await
 }
 
 /// The mode of the prybox evaluation running on this task.
@@ -129,25 +132,33 @@ pub fn current() -> Option<Mode> {
     SCOPE.try_with(|scope| scope.mode).ok()
 }
 
-/// Whether a SQL statement only reads, however the database reads it.
+/// Whether a SQL statement only reads.
 ///
 /// The check is conservative: anything it doesn't recognize as a read counts as a write. It
-/// skips leading comments, then accepts `SELECT`, `WITH` (unless the statement mentions a write
-/// keyword, such as a data-modifying CTE), `EXPLAIN` without `ANALYZE`, `SHOW`, `DESCRIBE`,
-/// `VALUES`, and a `PRAGMA` that reads: one that reports a setting, without an assignment, or one
-/// of SQLite's schema and check pragmas. More than one statement doesn't count as a read.
+/// accepts `SELECT`, `WITH` (unless the statement mentions a write keyword, such as a
+/// data-modifying CTE), `EXPLAIN` without `ANALYZE`, `SHOW`, `DESCRIBE`, `VALUES`, and a `PRAGMA`
+/// that reads: one that reports a setting, without an assignment, or one of SQLite's schema and
+/// check pragmas. More than one statement doesn't count as a read, and neither does SQL that
+/// databases may read differently, such as SQL with comments (see [`Family`]).
 #[must_use]
 pub fn is_read_only_sql(sql: &str) -> bool {
-    let readings = readings(sql, &ALL_DIALECTS);
-    !is_several_statements(&readings) && readings.iter().all(|tokens| reads_only(tokens))
+    [Family::Sqlite, Family::Postgres, Family::MySql]
+        .into_iter()
+        .all(|family| tokens(sql, family).is_ok_and(|tokens| !is_several_statements(&tokens) && reads_only(&tokens)))
 }
 
 /// Whether a token is a word, not punctuation such as `;` or `(`.
 fn is_word(token: &str) -> bool {
-    token.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_')
+    token.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_' || c >= '\u{80}')
 }
 
-/// Whether one reading of a single statement only reads.
+/// The words among `tokens`.
+#[cfg(feature = "database")]
+fn words(tokens: &[String]) -> Vec<&str> {
+    tokens.iter().map(String::as_str).filter(|token| is_word(token)).collect()
+}
+
+/// Whether one statement's tokens only read.
 fn reads_only(tokens: &[String]) -> bool {
     let tokens: Vec<&str> = tokens.iter().map(String::as_str).filter(|token| *token != ";").collect();
     let words: Vec<&str> = tokens.iter().copied().filter(|token| is_word(token)).collect();
@@ -164,7 +175,7 @@ fn reads_only(tokens: &[String]) -> bool {
 
     match *first {
         "SELECT" | "WITH" | "VALUES" | "TABLE" => !mentions_write(),
-        "EXPLAIN" => !words.contains(&"ANALYZE") || !mentions_write(),
+        "EXPLAIN" => !words.iter().any(|word| matches!(*word, "ANALYZE" | "ANALYSE")) || !mentions_write(),
         "SHOW" | "DESCRIBE" | "DESC" => true,
         "PRAGMA" => pragma_reads(&tokens),
         _ => false,
@@ -196,60 +207,50 @@ fn pragma_reads(tokens: &[&str]) -> bool {
     }
 }
 
-/// How a database tells code from strings and comments in SQL text.
-#[derive(Clone, Copy)]
-struct Dialect {
-    /// A backslash escapes the next character in a string: MySQL's default, and PostgreSQL with
-    /// `standard_conforming_strings` off.
-    backslash_escapes: bool,
-    /// PostgreSQL: `E'..'` strings, `$tag$..$tag$` strings, and nested block comments.
-    postgres: bool,
-    /// MySQL and MariaDB: `#` comments, `--` as a comment only before a space, and the code in
-    /// `/*! .. */`.
-    mysql: bool,
-    /// SQLite: `[identifiers]`.
-    sqlite: bool,
+/// The databases whose SQL the guard reads, by how they quote.
+///
+/// The guard reads SQL only where every database reads it the same way. Comments, backslash
+/// escapes, and dollar-quoted strings are read differently from one database, or one server
+/// setting, to the next: PostgreSQL ends a `--` comment at a carriage return, MySQL runs the code
+/// in `/*! .. */`, a backslash escapes a quote in MySQL but not in SQLite. A statement a check
+/// reads one way and the database another could hide a `COMMIT` or a write, so a guarded session
+/// refuses such SQL rather than guess. What's left, words, numbers, and strings and quoted names
+/// closed by their own quote (doubled to escape it), every database reads alike.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    /// SQLite: `"names"`, `` `names` ``, and `[names]`, and parameters such as `?1` and `:name`.
+    Sqlite,
+    /// PostgreSQL: `"names"`, and parameters such as `$1`.
+    Postgres,
+    /// MySQL and MariaDB: `` `names` `` and `"strings"` (or names, with `ANSI_QUOTES`).
+    MySql,
 }
 
-const PLAIN: Dialect = Dialect { backslash_escapes: false, postgres: false, mysql: false, sqlite: false };
-const POSTGRES: [Dialect; 2] =
-    [Dialect { postgres: true, ..PLAIN }, Dialect { postgres: true, backslash_escapes: true, ..PLAIN }];
-const SQLITE: [Dialect; 1] = [Dialect { sqlite: true, ..PLAIN }];
-const MYSQL: [Dialect; 2] = [Dialect { mysql: true, backslash_escapes: true, ..PLAIN }, Dialect { mysql: true, ..PLAIN }];
-const ALL_DIALECTS: [Dialect; 5] = [POSTGRES[0], POSTGRES[1], SQLITE[0], MYSQL[0], MYSQL[1]];
-
-/// The ways `driver` may read SQL: a server setting can change how its strings escape, so each
-/// check takes the strictest answer over them.
 #[cfg(feature = "database")]
-const fn dialects(driver: &laravel::db::Driver) -> &'static [Dialect] {
+const fn family(driver: &laravel::db::Driver) -> Family {
     match driver {
-        laravel::db::Driver::Postgres => &POSTGRES,
-        laravel::db::Driver::Sqlite => &SQLITE,
-        laravel::db::Driver::MySql | laravel::db::Driver::MariaDb => &MYSQL,
+        laravel::db::Driver::Postgres => Family::Postgres,
+        laravel::db::Driver::Sqlite => Family::Sqlite,
+        laravel::db::Driver::MySql | laravel::db::Driver::MariaDb => Family::MySql,
     }
 }
 
-/// The SQL's words, and each `;`, as each dialect reads them.
-fn readings(sql: &str, dialects: &[Dialect]) -> Vec<Vec<String>> {
-    dialects.iter().map(|dialect| scan(sql, *dialect)).collect()
+/// Whether the tokens hold more than one statement: a word after a `;`.
+fn is_several_statements(tokens: &[String]) -> bool {
+    tokens.iter().position(|token| token == ";").is_some_and(|end| tokens[end..].iter().any(|token| is_word(token)))
 }
 
-/// Whether any reading holds more than one statement.
-fn is_several_statements(readings: &[Vec<String>]) -> bool {
-    readings.iter().any(|tokens| tokens.iter().position(|token| token == ";").is_some_and(|end| tokens[end..].iter().any(|token| is_word(token))))
-}
-
-/// The SQL's words, upper-cased, and its `;`, `.`, `(`, `)`, and `=`, outside strings, quoted
-/// identifiers, and comments, as `dialect` reads them.
-fn scan(sql: &str, dialect: Dialect) -> Vec<String> {
+/// The SQL's words, upper-cased, and its `;`, `.`, `(`, `)`, and `=`, outside strings and quoted
+/// names, or what in it databases read differently (see [`Family`]).
+fn tokens(sql: &str, family: Family) -> Result<Vec<String>, &'static str> {
     let chars: Vec<char> = sql.chars().collect();
     let at = |index: usize| chars.get(index).copied();
-    let line_end = |from: usize| chars[from..].iter().position(|c| *c == '\n').map_or(chars.len(), |end| from + end);
-    let mut words = Vec::new();
+    let identifier = |c: char| c.is_alphanumeric() || c == '_' || c >= '\u{80}';
+    let mut tokens = Vec::new();
     let mut word = String::new();
-    let flush = |word: &mut String, words: &mut Vec<String>| {
+    let flush = |word: &mut String, tokens: &mut Vec<String>| {
         if !word.is_empty() {
-            words.push(word.to_ascii_uppercase());
+            tokens.push(word.to_uppercase());
             word.clear();
         }
     };
@@ -258,87 +259,68 @@ fn scan(sql: &str, dialect: Dialect) -> Vec<String> {
     while let Some(c) = at(i) {
         i += 1;
         match c {
+            '\\' => return Err("a backslash"),
+            '\0' => return Err("a NUL character"),
+            '-' if at(i) == Some('-') => return Err("a comment"),
+            '/' if at(i) == Some('*') => return Err("a comment"),
+            '#' => return Err("a `#`"),
+            '`' if family == Family::Postgres => return Err("a backtick"),
             '\'' | '"' | '`' => {
-                let escapes = (dialect.backslash_escapes && c != '`') || (dialect.postgres && c == '\'' && word.eq_ignore_ascii_case("e"));
-                flush(&mut word, &mut words);
-                // To the closing quote; a doubled quote, or an escaped one, stays in the string...
-                while let Some(next) = at(i) {
-                    i += 1;
-                    if escapes && next == '\\' {
-                        i += 1;
-                    } else if next == c {
-                        if at(i) == Some(c) {
+                flush(&mut word, &mut tokens);
+                loop {
+                    match at(i) {
+                        None => return Err("an unclosed quote"),
+                        Some('\\') => return Err("a backslash"),
+                        Some('\0') => return Err("a NUL character"),
+                        Some(next) if next == c => {
                             i += 1;
-                        } else {
-                            break;
+                            if at(i) == Some(c) {
+                                i += 1;
+                            } else {
+                                break;
+                            }
                         }
+                        Some(_) => i += 1,
                     }
                 }
             }
-            '[' if dialect.sqlite => {
-                flush(&mut word, &mut words);
-                i = chars[i..].iter().position(|c| *c == ']').map_or(chars.len(), |end| i + end + 1);
-            }
-            '$' if dialect.postgres && word.is_empty() => {
-                // `$$` or `$tag$` opens a string that only the same tag closes...
-                let tag_end = chars[i..].iter().position(|c| !(c.is_alphanumeric() || *c == '_')).map(|end| i + end);
-                let starts_tag = at(i).is_none_or(|c| !c.is_ascii_digit());
-                match tag_end {
-                    Some(end) if starts_tag && at(end) == Some('$') => {
-                        let tag = &chars[i - 1..=end];
-                        let body = end + 1;
-                        i = chars[body..].windows(tag.len()).position(|window| window == tag).map_or(chars.len(), |at| body + at + tag.len());
-                    }
-                    _ => flush(&mut word, &mut words),
+            '[' if family == Family::Sqlite => {
+                flush(&mut word, &mut tokens);
+                match chars[i..].iter().position(|c| *c == ']') {
+                    Some(end) => i += end + 1,
+                    None => return Err("an unclosed bracket"),
                 }
             }
-            '-' if at(i) == Some('-') && (!dialect.mysql || at(i + 1).is_none_or(|c| c.is_whitespace() || c.is_control())) => {
-                flush(&mut word, &mut words);
-                i = line_end(i);
-            }
-            '#' if dialect.mysql => {
-                flush(&mut word, &mut words);
-                i = line_end(i);
-            }
-            '/' if at(i) == Some('*') => {
-                flush(&mut word, &mut words);
-                i += 1;
-                // MySQL runs the code in `/*! .. */` and MariaDB in `/*M! .. */`, after an optional version...
-                let executable = match (at(i), at(i + 1)) {
-                    (Some('!'), _) => Some(1),
-                    (Some('M'), Some('!')) => Some(2),
-                    _ => None,
-                };
-                if let Some(marker) = executable.filter(|_| dialect.mysql) {
-                    i += marker;
-                    while at(i).is_some_and(|c| c.is_ascii_digit()) {
-                        i += 1;
-                    }
-                    continue;
+            // Only a numbered parameter, such as PostgreSQL's `$1`: a `$` elsewhere may open a
+            // dollar-quoted string, or name a SQLite parameter...
+            '$' => {
+                let digits = chars[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+                let follows = at(i + digits).is_some_and(|c| identifier(c) || c == '$' || c == '(');
+                if digits == 0 || follows || !word.is_empty() {
+                    return Err("a `$` other than a numbered parameter such as $1");
                 }
-                let mut depth = 1;
-                while depth > 0 && i < chars.len() {
-                    if at(i) == Some('*') && at(i + 1) == Some('/') {
-                        depth -= 1;
-                        i += 2;
-                    } else if dialect.postgres && at(i) == Some('/') && at(i + 1) == Some('*') {
-                        depth += 1;
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
+                flush(&mut word, &mut tokens);
+                i += digits;
             }
-            c if c.is_alphanumeric() || c == '_' => word.push(c),
+            // SQLite reads `:name(..)` and `@name(..)` as one parameter, up to a space or `)`...
+            ':' | '@' if family == Family::Sqlite && at(i).is_some_and(identifier) => {
+                let length = chars[i..].iter().take_while(|c| identifier(**c)).count();
+                if at(i + length) == Some('(') {
+                    return Err("a SQLite parameter followed by parentheses");
+                }
+                flush(&mut word, &mut tokens);
+                i += length;
+            }
+            c if identifier(c) => word.push(c),
             ';' | '.' | '(' | ')' | '=' => {
-                flush(&mut word, &mut words);
-                words.push(c.into());
+                flush(&mut word, &mut tokens);
+                tokens.push(c.into());
             }
-            _ => flush(&mut word, &mut words),
+            _ => flush(&mut word, &mut tokens),
         }
     }
-    flush(&mut word, &mut words);
-    words
+    flush(&mut word, &mut tokens);
+    Ok(tokens)
 }
 
 tokio::task_local! {
@@ -356,30 +338,36 @@ pub(crate) async fn internal<F: Future>(future: F) -> F::Output {
 #[cfg(feature = "database")]
 /// The statements that end or replace a transaction, which only prybox may run while it holds a
 /// session transaction.
-fn controls_transactions(first: &str) -> bool {
-    matches!(first, "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "END" | "ABORT")
+fn controls_transactions(words: &[&str]) -> bool {
+    match words {
+        ["PREPARE", "TRANSACTION", ..] => true,
+        [first, ..] => matches!(*first, "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "END" | "ABORT" | "XA"),
+        [] => false,
+    }
 }
 
 #[cfg(feature = "database")]
-/// The statements MySQL and MariaDB commit the transaction before running, which a dry run
-/// couldn't roll back.
+/// The statements that can commit the transaction on MySQL and MariaDB, which a dry run couldn't
+/// roll back: those the server commits before running, and those that run other SQL, such as a
+/// stored procedure's `COMMIT`.
 fn commits_implicitly(first: &str) -> bool {
     matches!(
         first,
         "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "LOCK" | "UNLOCK" | "GRANT" | "REVOKE" | "ANALYZE"
             | "OPTIMIZE" | "REPAIR" | "FLUSH" | "INSTALL" | "UNINSTALL" | "CACHE" | "LOAD" | "RESET" | "PURGE"
+            | "CHECK" | "IMPORT" | "STOP" | "CHANGE" | "CALL" | "PREPARE" | "EXECUTE"
     )
 }
 
 #[cfg(feature = "database")]
-/// The statements whose effect a rollback doesn't undo: SQLite's settings and attached files, and
-/// MySQL's server-wide settings.
-fn survives_rollback(words: &[String]) -> bool {
-    let first = words.iter().find(|word| is_word(word)).map_or("", String::as_str);
-    match first {
-        "PRAGMA" | "ATTACH" | "DETACH" | "VACUUM" => true,
-        "SET" => words.iter().any(|word| matches!(word.as_str(), "GLOBAL" | "PERSIST" | "PERSIST_ONLY")),
-        _ => false,
+/// The statements whose effect a rollback doesn't undo: SQLite's settings and attached files,
+/// files a statement writes (PostgreSQL's `COPY .. TO`, MySQL's `INTO OUTFILE`), and MySQL's
+/// settings, which aren't transactional and stay on the connection after it.
+fn survives_rollback(words: &[&str], mysql: bool) -> bool {
+    match words.first().copied().unwrap_or("") {
+        "PRAGMA" | "ATTACH" | "DETACH" | "VACUUM" | "COPY" => true,
+        "SET" => mysql,
+        _ => words.iter().any(|word| matches!(*word, "OUTFILE" | "DUMPFILE")),
     }
 }
 
@@ -391,18 +379,32 @@ pub(crate) fn install_database_guard(manager: &laravel::db::DatabaseManager) {
         if scope.mode == Mode::Normal || INTERNAL.try_with(|()| ()).is_ok() {
             return Ok(());
         }
+        let tokens = tokens(&query.sql, family(&query.driver))
+            .map_err(|reason| UnclearSql { sql: query.sql.clone(), reason })?;
         // The guard reads one statement: a `COMMIT` after a `SELECT` would end the session's
         // transaction unseen...
-        let readings = readings(&query.sql, dialects(&query.driver));
-        if is_several_statements(&readings) {
+        if is_several_statements(&tokens) {
             return Err(MultipleStatements(query.sql.clone()).into());
         }
-        let firsts: Vec<&str> = readings.iter().filter_map(|tokens| tokens.iter().find(|token| is_word(token))).map(String::as_str).collect();
+        let words = words(&tokens);
+        let first = words.first().copied().unwrap_or("");
         // A `COMMIT` would end the session's transaction, and keep what it should roll back...
-        if firsts.iter().any(|first| controls_transactions(first)) {
+        if controls_transactions(&words) {
             return Err(TransactionControl(query.sql.clone()).into());
         }
-        if query.read && readings.iter().all(|tokens| reads_only(tokens)) {
+        // Every statement runs in a session transaction, hardened and rolled back: a read too,
+        // since a function it calls may write. A connection without one is covered from the next
+        // evaluation...
+        let in_request = laravel::context::Context::current().is_some_and(|context| context.is_request());
+        let covered = scope.covered.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&query.connection);
+        if !covered && !in_request {
+            scope.known.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(query.connection.clone());
+            return Err(match scope.mode {
+                Mode::ReadOnly => UncoveredConnection(query.connection.clone()).into(),
+                _ => DryRunViolation { connection: query.connection.clone(), reason: DryRunRefusal::Uncovered }.into(),
+            });
+        }
+        if query.read && reads_only(&tokens) {
             return Ok(());
         }
         if scope.mode == Mode::ReadOnly {
@@ -410,25 +412,18 @@ pub(crate) fn install_database_guard(manager: &laravel::db::DatabaseManager) {
         }
         let refused = |reason| DryRunViolation { connection: query.connection.clone(), reason };
         let mysql = matches!(query.driver, laravel::db::Driver::MySql | laravel::db::Driver::MariaDb);
-        if let Some(first) = firsts.iter().find(|first| mysql && commits_implicitly(first)) {
-            return Err(refused(DryRunRefusal::CommitsImplicitly((*first).to_owned())).into());
+        if mysql && commits_implicitly(first) {
+            return Err(refused(DryRunRefusal::CommitsImplicitly(first.to_owned())).into());
         }
-        if let Some(words) = readings.iter().find(|words| survives_rollback(words)) {
-            let first = words.iter().find(|word| is_word(word)).cloned().unwrap_or_default();
-            return Err(refused(DryRunRefusal::SurvivesRollback(first)).into());
+        if survives_rollback(&words, mysql) {
+            return Err(refused(DryRunRefusal::SurvivesRollback(first.to_owned())).into());
         }
         // A request to the app's own routes runs in a context of its own, outside the session's
         // transactions, so nothing would roll its writes back...
-        if laravel::context::Context::current().is_some_and(|context| context.is_request()) {
+        if in_request {
             return Err(refused(DryRunRefusal::InRequest).into());
         }
-        // A dry run writes only where a session transaction will roll the write back...
-        let covered = scope.covered.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&query.connection);
-        if covered {
-            Ok(())
-        } else {
-            Err(refused(DryRunRefusal::Uncovered).into())
-        }
+        Ok(())
     });
 }
 
@@ -460,7 +455,7 @@ impl fmt::Display for DryRunViolation {
         match &self.reason {
             DryRunRefusal::CommitsImplicitly(statement) => write!(
                 f,
-                "the dry run refused a {statement} statement: MySQL and MariaDB commit the transaction before running it, \
+                "the dry run refused a {statement} statement: on MySQL and MariaDB it can commit the transaction, \
                  so the dry run couldn't roll anything back"
             ),
             DryRunRefusal::SurvivesRollback(statement) => write!(
@@ -474,9 +469,9 @@ impl fmt::Display for DryRunViolation {
             ),
             DryRunRefusal::Uncovered => write!(
                 f,
-                "the dry run refused a write on the `{}` connection, which it has no transaction on to roll back; \
-                 use the connection in the script before any db.transaction(), as in db.connection(\"{}\")",
-                self.connection, self.connection
+                "the dry run refused a statement on the `{c}` connection, which it has no transaction on to roll back; \
+                 later runs open one from the start, or use db.connection(\"{c}\") before any db.transaction()",
+                c = self.connection
             ),
         }
     }
@@ -510,6 +505,48 @@ impl fmt::Display for TransactionControl {
 }
 
 impl std::error::Error for TransactionControl {}
+
+/// A read-only statement on a connection without a session transaction, which would leave it
+/// without the database's own read-only enforcement and the rollback.
+#[derive(Debug)]
+pub struct UncoveredConnection(pub String);
+
+impl fmt::Display for UncoveredConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "read-only mode refused a statement on the `{c}` connection, which it has no read-only transaction on; \
+             later runs open one from the start, or use db.connection(\"{c}\") before any db.transaction()",
+            c = self.0
+        )
+    }
+}
+
+impl std::error::Error for UncoveredConnection {}
+
+/// SQL that databases may read differently, which read-only and dry-run sessions refuse: a check
+/// that read it one way while the database read it another could miss a `COMMIT` or a write.
+#[derive(Debug)]
+pub struct UnclearSql {
+    /// The SQL.
+    pub sql: String,
+    /// What in it, such as `a comment` or `a backslash`.
+    pub reason: &'static str,
+}
+
+impl fmt::Display for UnclearSql {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sql: String = self.sql.chars().take(80).collect();
+        write!(
+            f,
+            "`{sql}` holds {}, which databases read differently, so read-only and dry-run sessions refuse it; \
+             leave out comments, backslash escapes, and dollar-quoted strings, and pass values as bindings",
+            self.reason
+        )
+    }
+}
+
+impl std::error::Error for UnclearSql {}
 
 /// SQL holding more than one statement, which read-only and dry-run sessions refuse: the guard
 /// checks one statement at a time.
@@ -628,8 +665,10 @@ mod tests {
     #[test]
     fn reads_are_recognized() {
         assert!(is_read_only_sql("SELECT * FROM books"));
-        assert!(is_read_only_sql("  -- comment\n select 1"));
-        assert!(is_read_only_sql("/* hi */ SELECT 'DELETE FROM x'"));
+        assert!(is_read_only_sql("  SELECT 'DELETE FROM x'"));
+        // Databases read comments differently, so they don't count as reads...
+        assert!(!is_read_only_sql("  -- comment\n select 1"));
+        assert!(!is_read_only_sql("/* hi */ SELECT 1"));
         assert!(is_read_only_sql("WITH a AS (SELECT 1) SELECT * FROM a"));
         assert!(is_read_only_sql("EXPLAIN SELECT 1"));
         assert!(is_read_only_sql("PRAGMA table_info(books)"));
@@ -686,41 +725,61 @@ mod tests {
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
-    fn several(sql: &str, dialects: &[Dialect]) -> bool {
-        is_several_statements(&readings(sql, dialects))
+    const FAMILIES: [Family; 3] = [Family::Sqlite, Family::Postgres, Family::MySql];
+
+    fn several(sql: &str, family: Family) -> bool {
+        is_several_statements(&tokens(sql, family).unwrap())
     }
 
     #[test]
     fn reads_one_statement_at_a_time() {
-        for dialects in [&POSTGRES[..], &SQLITE, &MYSQL] {
-            assert!(!several("select 1;", dialects));
-            assert!(!several("select ';' as a, 'it''s'; -- ; commit", dialects));
-            assert!(several("select 1; commit", dialects));
-            // `'\'` is a whole string to SQLite and PostgreSQL, an open one to MySQL...
-            assert!(several("select '\\'; commit; --'", dialects));
+        for family in FAMILIES {
+            assert!(!several("select 1;", family));
+            assert!(!several("select ';' as a, 'it''s', \"a\"\"b\" from t where x = ?", family));
+            assert!(several("select 1; commit", family));
         }
         assert!(!is_read_only_sql("select 1; select 2"));
     }
 
     #[test]
-    fn reads_each_databases_strings_and_comments() {
-        // SQLite: a bracketed identifier holds a quote...
-        assert!(several("select [a']; commit; --'", &SQLITE));
-        // PostgreSQL: E'..' escapes, dollar quotes, and nested comments...
-        assert!(several("select E'\\''; commit; --'", &POSTGRES));
-        assert!(several("select $$'$$; commit; --'", &POSTGRES));
-        assert!(several("select $tag$ $$ $tag$; commit", &POSTGRES));
-        assert!(!several("select $body$ a; b $body$", &POSTGRES));
-        assert!(!several("select $1::int /* /* ; */ ; */", &POSTGRES));
-        // MySQL: `#` comments, `--` only before a space, and code in `/*! .. */`...
-        assert!(several("select 1 # '\n; commit; -- '", &MYSQL));
-        assert!(several("select 1 --1; commit", &MYSQL));
-        assert!(several("select 1 /*!50000 ; commit */", &MYSQL));
-        assert!(several("select 1 /*M! ; commit */", &MYSQL));
-        assert!(!several("select 1 -- ; commit", &MYSQL));
-        // ...and a write MySQL reads as code isn't hidden from the read check.
-        assert!(!is_read_only_sql("select 1 # '\n into outfile '/tmp/x' -- '"));
-        assert!(!is_read_only_sql("select 1 /*! into outfile '/tmp/x' */"));
+    fn refuses_sql_databases_read_differently() {
+        let unclear = |sql: &str, family: Family| tokens(sql, family).is_err();
+        for family in FAMILIES {
+            // Comments: PostgreSQL ends `--` at a carriage return, MySQL runs `/*! .. */`...
+            assert!(unclear("--x\rCOMMIT", family));
+            assert!(unclear("/*!99999 ' */ COMMIT -- '", family));
+            assert!(unclear("select 1 # '\n; commit", family));
+            // Backslashes: an escape in MySQL, a character in SQLite and PostgreSQL...
+            assert!(unclear("select '\\'; commit; --'", family));
+            assert!(unclear("SELECT '\\'', \"\\\" AS x; COMMIT", family));
+            // Dollar quotes, and `$` in names...
+            assert!(unclear("select $$'$$; commit", family));
+            assert!(unclear("select 1 as x$$$; commit", family));
+            assert!(unclear("select 'open", family));
+        }
+        // SQLite's `$name(..)`, `@name(..)`, and `:name(..)` parameters run to a space or `)`...
+        assert!(unclear("select $1(');commit;--')", Family::Sqlite));
+        assert!(unclear("select @a(');commit;--')", Family::Sqlite));
+        assert!(unclear("select :a(');commit;--')", Family::Sqlite));
+        // A backtick is an operator character in PostgreSQL...
+        assert!(unclear("select 1 ` 'x", Family::Postgres));
+        // ...while what the app and prybox send reads the same everywhere.
+        assert!(!unclear("select \"id\", 'a' from \"books\" where \"id\" = $1 and x::text = $2", Family::Postgres));
+        assert!(!unclear("select `id` from `books` where `id` = ? and @x = 1", Family::MySql));
+        assert!(!unclear("select [id] from books where id = ?1 and x = :name", Family::Sqlite));
+    }
+
+    #[test]
+    #[cfg(feature = "database")]
+    fn classifies_what_ends_or_outlives_the_transaction() {
+        let words_of = |sql: &str| tokens(sql, Family::Postgres).unwrap();
+        assert!(controls_transactions(&words(&words_of("PREPARE TRANSACTION 'x'"))));
+        assert!(controls_transactions(&words(&words_of("xa start 'x'"))));
+        assert!(!is_read_only_sql("EXPLAIN ANALYSE DELETE FROM books"));
+        assert!(survives_rollback(&words(&words_of("set autocommit = 1")), true));
+        assert!(!survives_rollback(&words(&words_of("set local statement_timeout = 5")), false));
+        assert!(survives_rollback(&words(&words_of("select * from t into outfile 'x'")), true));
+        assert!(commits_implicitly("CALL"));
     }
 
     #[test]

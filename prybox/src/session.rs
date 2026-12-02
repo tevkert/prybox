@@ -90,7 +90,7 @@ pub(crate) struct State {
     pub schemas: RwLock<BTreeMap<String, SchemaInfo>>,
     /// The named connections this session has used, which later dry runs cover from the start.
     #[cfg(feature = "database")]
-    pub known_connections: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    pub known_connections: guard::Covered,
     /// The running evaluation's timeout, which the session's transactions also give the database.
     #[cfg(feature = "database")]
     pub timeout: std::sync::Mutex<Option<Duration>>,
@@ -311,14 +311,11 @@ impl State {
         let mut transactions = self.transactions.lock().await;
         let own = self.session_transactions.load(std::sync::atomic::Ordering::SeqCst);
         if transactions.len() > own {
-            // A read-only run still reads there: the guard refuses its writes either way...
-            if self.mode() == Mode::ReadOnly {
-                return Ok(());
-            }
-            return Err(laravel::Error::msg(format!(
-                "the dry run can only roll back the `{name}` connection if the script uses it before db.transaction(); \
-                 use db.connection(\"{name}\") first"
-            )));
+            self.known_connections.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone());
+            return Err(match self.mode() {
+                Mode::ReadOnly => guard::UncoveredConnection(key).into(),
+                _ => guard::DryRunViolation { connection: key, reason: guard::DryRunRefusal::Uncovered }.into(),
+            });
         }
         self.covered.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone());
         let begun = match transactions.last_mut() {
@@ -433,6 +430,18 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
+    /// The connections the session has met, which later evaluations cover from the start.
+    fn known_connections(&self) -> guard::Covered {
+        #[cfg(feature = "database")]
+        {
+            Arc::clone(&self.state.known_connections)
+        }
+        #[cfg(not(feature = "database"))]
+        {
+            guard::Covered::default()
+        }
+    }
+
     /// Start a session for `app`, with the prybox configuration its service provider registered.
     ///
     /// Call it inside the application's context: a console command, or [`Application::scope`].
@@ -483,7 +492,7 @@ impl Session {
             #[cfg(feature = "database")]
             schemas: RwLock::new(BTreeMap::new()),
             #[cfg(feature = "database")]
-            known_connections: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            known_connections: guard::Covered::default(),
             #[cfg(feature = "database")]
             unavailable: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             #[cfg(feature = "database")]
@@ -598,7 +607,7 @@ impl Session {
         {
             *self.state.timeout.lock().unwrap_or_else(PoisonError::into_inner) = settings.timeout;
         }
-        let (result, abandoned_transactions) = guard::scope(mode, Arc::clone(&self.state.covered), async {
+        let (result, abandoned_transactions) = guard::scope(mode, Arc::clone(&self.state.covered), self.known_connections(), async {
             #[cfg(feature = "database")]
             if mode.rolls_back() {
                 if let Err(error) = self.begin_session_transaction(source).await {

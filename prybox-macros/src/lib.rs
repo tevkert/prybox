@@ -402,6 +402,10 @@ fn model_methods(scan: &Scan, model: &Model, models: &[String]) -> syn::Result<M
                 refuse(&signature.generics, "`#[prybox::expose]` methods can't be generic")?;
                 return Ok(false);
             }
+            if let Some(unsafety) = &signature.unsafety {
+                refuse(unsafety, "`#[prybox::expose]` can't call an `unsafe fn`: its caller has to uphold what it requires")?;
+                return Ok(false);
+            }
             if matches!(&signature.output, ReturnType::Type(_, ty) if matches!(&**ty, Type::ImplTrait(_))) {
                 refuse(&signature.output, "a method returning `impl Trait` can't be exposed")?;
                 return Ok(false);
@@ -1107,6 +1111,9 @@ fn discovered_method(
     if !signature.generics.params.is_empty() {
         return refuse(&signature.generics, "`#[prybox::expose]` methods can't be generic");
     }
+    if let Some(unsafety) = &signature.unsafety {
+        return refuse(unsafety, "`#[prybox::expose]` can't call an `unsafe fn`: its caller has to uphold what it requires");
+    }
     if matches!(&signature.output, ReturnType::Type(_, ty) if matches!(&**ty, Type::ImplTrait(_))) {
         return refuse(&signature.output, "a method returning `impl Trait` can't be exposed");
     }
@@ -1220,6 +1227,9 @@ fn discovered_params(
     let mut call_arguments = Vec::new();
     let mut params = Vec::new();
     let (mut witnesses, mut tie_arguments) = (Vec::new(), Vec::new());
+    // Arguments read without awaiting, bound after those that await, so a value of a type that
+    // isn't `Send` isn't held across an await...
+    let mut later = Vec::new();
     let mut index = 0usize;
     for (position, input) in signature.inputs.iter().enumerate() {
         let FnArg::Typed(typed) = input else { continue };
@@ -1229,11 +1239,7 @@ fn discovered_params(
         };
         let ty = &*typed.ty;
         let witness = format_ident!("__prybox_type_{}", position);
-        tie_arguments.push(if deserializable(ty, crate_types) && !marked && !is_model_type(ty, models) {
-            quote!(#witness.value())
-        } else {
-            quote!(#p::unreachable_value())
-        });
+        tie_arguments.push(quote!(#p::unreachable_value()));
         let mut param = || {
             let ty_string = quote!(#ty).to_string().replace(' ', "");
             params.push(quote!((#param_name, #ty_string)));
@@ -1260,14 +1266,17 @@ fn discovered_params(
             call_arguments.push(quote!(#binding));
         } else if marked {
             let at = param();
-            bindings.push(quote!(let #binding = #p::argument(&__args, #at, #script_name, #param_name)?;));
+            later.push(quote!(let #binding = #p::argument(&__args, #at, #script_name, #param_name)?;));
             call_arguments.push(quote!(#binding));
         } else if deserializable(ty, crate_types) {
             // The type's name says serde reads it, which a type of the app's own can belie, so
             // one that doesn't fails when called rather than breaks the build...
             let at = param();
             witnesses.push(quote!(let #witness = #p::Arg::new();));
-            bindings.push(quote! {
+            if let Some(tied) = tie_arguments.last_mut() {
+                *tied = quote!(#witness.value());
+            }
+            later.push(quote! {
                 let #binding = {
                     use #p::{InferredDeserialize as _, InferredFallback as _};
                     (&&#witness).inferred_argument(&__args, #at, #script_name, #param_name)?
@@ -1279,6 +1288,7 @@ fn discovered_params(
             return Ok(None);
         }
     }
+    bindings.extend(later);
     Ok(Some(DiscoveredParams { bindings, call_arguments, params, witnesses, tie_arguments }))
 }
 
@@ -1689,6 +1699,9 @@ fn expose_signature(signature: &syn::Signature, target: Target<'_>, script_name:
     if !signature.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(&signature.generics, "`#[prybox::expose]` functions can't be generic"));
     }
+    if let Some(unsafety) = &signature.unsafety {
+        return Err(syn::Error::new_spanned(unsafety, "`#[prybox::expose]` can't call an `unsafe fn`: its caller has to uphold what it requires"));
+    }
 
     let mut bindings = Vec::new();
     let mut call_arguments = Vec::new();
@@ -2019,6 +2032,15 @@ fn returns_result(ty: &Type) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ties_only_the_parameters_it_reads_through_serde() {
+        let method: syn::ImplItemFn = syn::parse_quote! { pub fn shelf(&self, book: Option<Book>, limit: i64) -> i64 { 0 } };
+        let names = ["Book".to_owned()];
+        let found = super::discovered_params(&method.sig, false, "Catalog.shelf", &names, &names).unwrap().unwrap();
+        let tie = found.tie(&quote::quote!(<Catalog>::shelf), &method.sig).to_string();
+        assert!(tie.contains("__prybox_type_2") && !tie.contains("__prybox_type_1"), "{tie}");
+    }
+
     use super::*;
 
     #[test]

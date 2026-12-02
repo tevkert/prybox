@@ -52,6 +52,8 @@ It can't stop app code from calling outside services. Code prybox lets run in re
 
 The database guard still refuses that code's database writes. Mark a function `read_only` only when everything it does is safe to repeat.
 
+Nor can it see inside database functions. On PostgreSQL the read-only transaction stops the ones that write, but a function that acts outside the transaction, such as `dblink_exec(..)` or a file export, still acts. On MySQL and MariaDB, which can't make the transaction read-only, a stored function's writes are rolled back but its other effects aren't. For production, connect prybox with a database user that only has read grants: the database then refuses what the guard can't see.
+
 A dry run has the same gap for writes it allows: model writes roll back, but a model hook's side effects outside the database (and `at_dispatch` listeners) still happen.
 
 ## Production starts read-only
@@ -73,13 +75,15 @@ Read-only mode has four layers:
 
 ## Transaction control and DDL
 
-In read-only and dry-run sessions, a statement that would end the session's transaction (`BEGIN`, `START`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, `END`, `ABORT`) is refused. Use `db.transaction(..)` instead.
+In read-only and dry-run sessions, a statement that would end the session's transaction (`BEGIN`, `START`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, `END`, `ABORT`, `XA`, `PREPARE TRANSACTION`) is refused. Use `db.transaction(..)` instead.
 
-On MySQL and MariaDB, a dry run also refuses DDL and the other statements those databases commit the transaction before running (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `RENAME`, `LOCK`, `GRANT`, ...), because the dry run couldn't roll them back.
+On MySQL and MariaDB, a dry run also refuses the statements that can commit the transaction: DDL and the others those databases commit before running (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `RENAME`, `LOCK`, `GRANT`, `CHECK`, ...), and those that run other SQL (`CALL`, `PREPARE`, `EXECUTE`), since a stored procedure may `COMMIT`.
 
-A dry run also refuses statements whose effect outlives a rollback: SQLite's `PRAGMA` settings, `ATTACH`, `DETACH`, and `VACUUM`, and MySQL's `SET GLOBAL` and `SET PERSIST`. Read-only mode counts a `PRAGMA` as a read only when it reports: `PRAGMA name` without an argument, or one of the schema and check pragmas such as `table_info(..)`.
+A dry run also refuses statements whose effect outlives a rollback: SQLite's `PRAGMA` settings, `ATTACH`, `DETACH`, and `VACUUM`; PostgreSQL's `COPY`; MySQL's `INTO OUTFILE`; and every MySQL `SET`, since its settings aren't transactional (`SET autocommit = 1` even commits). Read-only mode counts a `PRAGMA` as a read only when it reports: `PRAGMA name` without an argument, or one of the schema and check pragmas such as `table_info(..)`.
 
-The guard reads one statement at a time, so in both modes it refuses SQL holding more than one (`select 1; commit`). Send each statement on its own. It reads SQL the way the connection's database does: SQLite's `[identifiers]`, PostgreSQL's `E'..'` and `$$..$$` strings and nested comments, and MySQL's `#` comments and the code inside `/*! .. */`. Where a server setting changes how strings escape (MySQL's `NO_BACKSLASH_ESCAPES`, PostgreSQL's `standard_conforming_strings`), it takes the stricter answer.
+**SQL the guard reads.** The guard reads one statement at a time, so in both modes it refuses SQL holding more than one (`select 1; commit`). It also refuses SQL that databases read differently, because a check that read it one way while the database read it another could miss a `COMMIT` or a write: PostgreSQL ends a `--` comment at a carriage return, MySQL runs the code inside `/*! .. */`, and a backslash escapes a quote in MySQL but not in SQLite. So in read-only and dry-run sessions, raw SQL can't hold comments, backslashes, `#`, dollar-quoted strings (a `$` other than a `$1` parameter), PostgreSQL backticks, or SQLite parameters followed by parentheses. Pass values as bindings (`db.query(sql, [value])`) rather than writing them into the SQL. What Laravel's query builder and prybox send never uses these, so only hand-written SQL is affected.
+
+**Every statement runs in a session transaction.** In both modes, a statement on a connection the session holds no transaction on is refused, even a read, since a function it calls may write (`setval(..)`). That happens when app code uses a connection the session hasn't met, or a script names one first inside `db.transaction(..)`. The session remembers the connection and covers it from the next evaluation; `db.connection(name)` before any `db.transaction(..)` covers it at once.
 
 **What a rollback can't undo.** A dry run rolls back rows, not everything a write touches. On PostgreSQL, an insert still advances the table's sequence, so the next real ID skips the ones the dry run used. On MySQL, the same goes for `AUTO_INCREMENT` counters, and a table on a non-transactional engine such as MyISAM keeps the write. Run a dry run against such tables on a copy of the database.
 
