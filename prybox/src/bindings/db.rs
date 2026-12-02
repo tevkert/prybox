@@ -16,7 +16,10 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
     let named = state.connection_key(requested.as_deref());
     let args = Args(args.0.into_iter().skip(1).collect());
     if name != "db.connections" {
-        state.prepare_connection(named.as_deref()).await.map_err(laravel_error)?;
+        state
+            .prepare_connection(named.as_deref())
+            .await
+            .map_err(laravel_error)?;
     }
     let connection = || match &named {
         Some(name) => db::connection(name).map_err(laravel_error),
@@ -54,7 +57,10 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
                         None => Ok(Json::Null),
                         Some(row) => {
                             let object = convert::row_to_json(&row).map_err(laravel_error)?;
-                            Ok(object.as_object().and_then(|o| o.values().next().cloned()).unwrap_or(Json::Null))
+                            Ok(object
+                                .as_object()
+                                .and_then(|o| o.values().next().cloned())
+                                .unwrap_or(Json::Null))
                         }
                     }
                 }
@@ -100,21 +106,29 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         }
 
         "db.tables" => state.with_schema(named.as_deref(), |schema| match (&schema.error, &named) {
-            (Some(error), Some(name)) => Err(HostError::new(format!("can't read the `{name}` connection's schema: {error}"))),
+            (Some(error), Some(name)) => Err(HostError::new(format!(
+                "can't read the `{name}` connection's schema: {error}"
+            ))),
             _ => Ok(json!(schema.table_names())),
         }),
         "db.columns" => {
             let table: String = args.get(0)?;
-            state.ensure_tables(named.as_deref(), std::slice::from_ref(&table)).await;
+            state
+                .ensure_tables(named.as_deref(), std::slice::from_ref(&table))
+                .await;
             state.with_schema(named.as_deref(), |schema| {
-                let info = schema.table(&table).ok_or_else(|| HostError::new(format!("no table named `{table}`")))?;
+                let info = schema
+                    .table(&table)
+                    .ok_or_else(|| HostError::new(format!("no table named `{table}`")))?;
                 Ok(serde_json::to_value(&info.columns)?)
             })
         }
         "db.driver" => Ok(json!(connection()?.driver().to_string())),
         "db.connections" => {
             let config = state.app.config();
-            Ok(json!({ "default": config.database.default, "connections": config.database.connections.keys().collect::<Vec<_>>() }))
+            Ok(
+                json!({ "default": config.database.default, "connections": config.database.connections.keys().collect::<Vec<_>>() }),
+            )
         }
 
         other => Err(HostError::new(format!("unknown prybox function `{other}`"))),
@@ -126,7 +140,11 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
 /// Scripts may write `?` placeholders on every driver. On PostgreSQL, which numbers its
 /// placeholders, prybox rewrites `?` to `$1`, `$2`, ... when the count matches `params`.
 fn prepare(connection: &db::AnyConnection, sql: &str, params: &[Json]) -> Result<AnyQuery<'static>, HostError> {
-    let sql = if connection.driver() == Driver::Postgres { number_placeholders(sql, params.len()) } else { sql.to_owned() };
+    let sql = if connection.driver() == Driver::Postgres {
+        number_placeholders(sql, params.len())
+    } else {
+        sql.to_owned()
+    };
 
     let mut query = connection.query(AssertSqlSafe(sql));
     for param in params {
@@ -194,12 +212,30 @@ mod tests {
 
     #[test]
     fn numbers_question_marks_for_postgres() {
-        assert_eq!(number_placeholders("select * from t where a = ? and b = ?", 2), "select * from t where a = $1 and b = $2");
-        assert_eq!(number_placeholders("select '?' from t where a = ?", 1), "select '?' from t where a = $1");
-        assert_eq!(number_placeholders("select * from t where a = $1", 1), "select * from t where a = $1");
+        assert_eq!(
+            number_placeholders("select * from t where a = ? and b = ?", 2),
+            "select * from t where a = $1 and b = $2"
+        );
+        assert_eq!(
+            number_placeholders("select '?' from t where a = ?", 1),
+            "select '?' from t where a = $1"
+        );
+        assert_eq!(
+            number_placeholders("select * from t where a = $1", 1),
+            "select * from t where a = $1"
+        );
         // A JSON `?` operator next to placeholders: counts don't match, so leave the SQL alone...
-        assert_eq!(number_placeholders("select data ? 'k' from t where a = ?", 1), "select data ? 'k' from t where a = ?");
-        assert_eq!(number_placeholders("select * from items where price = '$10' and id = ?", 1), "select * from items where price = '$10' and id = $1");
-        assert_eq!(number_placeholders("select /* why? */ * from t where a = ?", 1), "select /* why? */ * from t where a = $1");
+        assert_eq!(
+            number_placeholders("select data ? 'k' from t where a = ?", 1),
+            "select data ? 'k' from t where a = ?"
+        );
+        assert_eq!(
+            number_placeholders("select * from items where price = '$10' and id = ?", 1),
+            "select * from items where price = '$10' and id = $1"
+        );
+        assert_eq!(
+            number_placeholders("select /* why? */ * from t where a = ?", 1),
+            "select /* why? */ * from t where a = $1"
+        );
     }
 }

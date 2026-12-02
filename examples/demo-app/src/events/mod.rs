@@ -31,7 +31,9 @@ pub struct ReindexRequested {
 #[listener]
 async fn count_reindex(event: Event<ReindexRequested>) -> laravel::Result<()> {
     for id in &event.book_ids {
-        laravel::db::query!("UPDATE books SET reindex_count = reindex_count + 1 WHERE id = {id}").update().await?;
+        laravel::db::query!("UPDATE books SET reindex_count = reindex_count + 1 WHERE id = {id}")
+            .update()
+            .await?;
     }
     Ok(())
 }

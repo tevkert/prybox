@@ -97,10 +97,18 @@ pub mod support {
     /// # Errors
     ///
     /// Fails when the argument doesn't fit the parameter's type.
-    pub fn argument<T: DeserializeOwned>(args: &[Json], index: usize, function: &str, param: &str) -> laravel::Result<T> {
+    pub fn argument<T: DeserializeOwned>(
+        args: &[Json],
+        index: usize,
+        function: &str,
+        param: &str,
+    ) -> laravel::Result<T> {
         let value = args.get(index).cloned().unwrap_or(Json::Null);
         crate::exact::deserialize(value).map_err(|error| {
-            laravel::Error::msg(format!("{function}(): argument {} (`{param}`) doesn't fit: {error}", index + 1))
+            laravel::Error::msg(format!(
+                "{function}(): argument {} (`{param}`) doesn't fit: {error}",
+                index + 1
+            ))
         })
     }
 
@@ -110,7 +118,8 @@ pub mod support {
     ///
     /// Fails when the result can't be shown as JSON.
     pub fn result<T: Serialize>(value: &T) -> laravel::Result<Json> {
-        serde_json::to_value(value).map_err(|error| laravel::Error::msg(format!("can't show the result as JSON: {error}")))
+        serde_json::to_value(value)
+            .map_err(|error| laravel::Error::msg(format!("can't show the result as JSON: {error}")))
     }
 
     // An exposed function's parameter is filled from the script's argument: a model by its key
@@ -156,36 +165,66 @@ pub mod support {
     /// A model parameter, found by its key.
     pub trait ArgModel {
         type Value;
-        fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str)
-        -> BoxFuture<'static, laravel::Result<Self::Value>>;
+        fn script_argument(
+            &self,
+            args: &[Json],
+            index: usize,
+            function: &str,
+            param: &str,
+        ) -> BoxFuture<'static, laravel::Result<Self::Value>>;
     }
 
     /// An optional model parameter.
     pub trait ArgOptionalModel {
         type Value;
-        fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str)
-        -> BoxFuture<'static, laravel::Result<Self::Value>>;
+        fn script_argument(
+            &self,
+            args: &[Json],
+            index: usize,
+            function: &str,
+            param: &str,
+        ) -> BoxFuture<'static, laravel::Result<Self::Value>>;
     }
 
     /// Any other parameter, through serde.
     pub trait ArgDeserialize {
         type Value;
-        fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str)
-        -> BoxFuture<'static, laravel::Result<Self::Value>>;
+        fn script_argument(
+            &self,
+            args: &[Json],
+            index: usize,
+            function: &str,
+            param: &str,
+        ) -> BoxFuture<'static, laravel::Result<Self::Value>>;
     }
 
     /// A discovered parameter of a type scripts can't pass.
     pub trait ArgFallback {
         type Value;
-        fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str)
-        -> BoxFuture<'static, laravel::Result<Self::Value>>;
+        fn script_argument(
+            &self,
+            args: &[Json],
+            index: usize,
+            function: &str,
+            param: &str,
+        ) -> BoxFuture<'static, laravel::Result<Self::Value>>;
     }
 
     #[cfg(feature = "database")]
     impl<M: crate::models::PryModel> ArgModel for &&&Arg<M> {
         type Value = M;
-        fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str) -> BoxFuture<'static, laravel::Result<M>> {
-            let (value, function, param) = (args.get(index).cloned().unwrap_or(Json::Null), function.to_owned(), param.to_owned());
+        fn script_argument(
+            &self,
+            args: &[Json],
+            index: usize,
+            function: &str,
+            param: &str,
+        ) -> BoxFuture<'static, laravel::Result<M>> {
+            let (value, function, param) = (
+                args.get(index).cloned().unwrap_or(Json::Null),
+                function.to_owned(),
+                param.to_owned(),
+            );
             Box::pin(async move { crate::models::support::find(value, &function, &param).await })
         }
     }
@@ -200,16 +239,30 @@ pub mod support {
             function: &str,
             param: &str,
         ) -> BoxFuture<'static, laravel::Result<Option<M>>> {
-            let (value, function, param) = (args.get(index).cloned().unwrap_or(Json::Null), function.to_owned(), param.to_owned());
+            let (value, function, param) = (
+                args.get(index).cloned().unwrap_or(Json::Null),
+                function.to_owned(),
+                param.to_owned(),
+            );
             Box::pin(async move {
-                if value.is_null() { Ok(None) } else { crate::models::support::find(value, &function, &param).await.map(Some) }
+                if value.is_null() {
+                    Ok(None)
+                } else {
+                    crate::models::support::find(value, &function, &param).await.map(Some)
+                }
             })
         }
     }
 
     impl<T: DeserializeOwned + Send + 'static> ArgDeserialize for &Arg<T> {
         type Value = T;
-        fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str) -> BoxFuture<'static, laravel::Result<T>> {
+        fn script_argument(
+            &self,
+            args: &[Json],
+            index: usize,
+            function: &str,
+            param: &str,
+        ) -> BoxFuture<'static, laravel::Result<T>> {
             let value = argument(args, index, function, param);
             Box::pin(async move { value })
         }
@@ -217,7 +270,13 @@ pub mod support {
 
     impl<T: 'static> ArgFallback for Arg<T> {
         type Value = T;
-        fn script_argument(&self, _args: &[Json], index: usize, function: &str, param: &str) -> BoxFuture<'static, laravel::Result<T>> {
+        fn script_argument(
+            &self,
+            _args: &[Json],
+            index: usize,
+            function: &str,
+            param: &str,
+        ) -> BoxFuture<'static, laravel::Result<T>> {
             let error = laravel::Error::msg(format!(
                 "{function}(): argument {} (`{param}`) is a `{}`, which doesn't implement serde's `Deserialize`, so a script can't pass one",
                 index + 1,
@@ -252,7 +311,11 @@ pub mod support {
         type Future: Future;
         /// # Errors
         /// Never: the future is `Send`.
-        fn sendable<'a>(&self, future: Self::Future, function: &str) -> laravel::Result<Sendable<'a, <Self::Future as Future>::Output>>
+        fn sendable<'a>(
+            &self,
+            future: Self::Future,
+            function: &str,
+        ) -> laravel::Result<Sendable<'a, <Self::Future as Future>::Output>>
         where
             Self::Future: 'a;
     }
@@ -271,7 +334,11 @@ pub mod support {
         type Future: Future;
         /// # Errors
         /// Always: the future isn't `Send`.
-        fn sendable<'a>(&self, future: Self::Future, function: &str) -> laravel::Result<Sendable<'a, <Self::Future as Future>::Output>>
+        fn sendable<'a>(
+            &self,
+            future: Self::Future,
+            function: &str,
+        ) -> laravel::Result<Sendable<'a, <Self::Future as Future>::Output>>
         where
             Self::Future: 'a;
     }
@@ -318,21 +385,29 @@ pub mod support {
     #[cfg(feature = "database")]
     impl<M: crate::models::PryModel> ShowModel for &&Shown<'_, M> {
         fn show(&self, _function: &str) -> laravel::Result<Json> {
-            Ok(serde_json::json!({ "$prybox": "record", "model": M::NAME, "value": crate::models::support::model_json(self.0)? }))
+            Ok(
+                serde_json::json!({ "$prybox": "record", "model": M::NAME, "value": crate::models::support::model_json(self.0)? }),
+            )
         }
     }
 
     #[cfg(feature = "database")]
     impl<M: crate::models::PryModel> ShowOptionalModel for &&Shown<'_, Option<M>> {
         fn show(&self, function: &str) -> laravel::Result<Json> {
-            self.0.as_ref().map_or(Ok(Json::Null), |model| (&&&Shown(model)).show(function))
+            self.0
+                .as_ref()
+                .map_or(Ok(Json::Null), |model| (&&&Shown(model)).show(function))
         }
     }
 
     #[cfg(feature = "database")]
     impl<M: crate::models::PryModel> ShowModels for &&Shown<'_, Vec<M>> {
         fn show(&self, _function: &str) -> laravel::Result<Json> {
-            let rows = self.0.iter().map(crate::models::support::model_json).collect::<laravel::Result<Vec<_>>>()?;
+            let rows = self
+                .0
+                .iter()
+                .map(crate::models::support::model_json)
+                .collect::<laravel::Result<Vec<_>>>()?;
             Ok(serde_json::json!({ "$prybox": "records", "model": M::NAME, "value": rows }))
         }
     }

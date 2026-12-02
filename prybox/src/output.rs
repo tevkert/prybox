@@ -41,7 +41,11 @@ pub mod palette {
 
     /// `text` in `color`, or plain when [`enabled`] says not to color.
     pub fn paint(color: Color, text: impl std::fmt::Display) -> String {
-        if enabled() { color.paint(text.to_string()).to_string() } else { text.to_string() }
+        if enabled() {
+            color.paint(text.to_string()).to_string()
+        } else {
+            text.to_string()
+        }
     }
 }
 
@@ -60,7 +64,12 @@ pub struct RenderStyle {
 
 impl Default for RenderStyle {
     fn default() -> Self {
-        Self { color: false, auto_table: true, width: None, raw_strings: false }
+        Self {
+            color: false,
+            auto_table: true,
+            width: None,
+            raw_strings: false,
+        }
     }
 }
 
@@ -85,7 +94,9 @@ pub fn is_tabular(value: &Json) -> bool {
     !rows.is_empty()
         && rows.len() <= 5_000
         && rows.iter().all(|row| {
-            row.as_object().is_some_and(|object| !object.is_empty() && object.len() <= 24 && object.values().all(|v| !v.is_object()))
+            row.as_object().is_some_and(|object| {
+                !object.is_empty() && object.len() <= 24 && object.values().all(|v| !v.is_object())
+            })
         })
 }
 
@@ -105,12 +116,18 @@ pub fn table(rows: &[Json], columns: Option<&[String]>, style: &RenderStyle) -> 
                     }
                 }
             }
-            if columns.is_empty() { vec!["value".into()] } else { columns }
+            if columns.is_empty() {
+                vec!["value".into()]
+            } else {
+                columns
+            }
         }
     };
 
     let mut table = Table::new();
-    table.load_preset(UTF8_FULL_CONDENSED).set_content_arrangement(ContentArrangement::Dynamic);
+    table
+        .load_preset(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic);
     if let Some(width) = style.width {
         table.set_width(width);
     } else if table.width().is_some_and(|width| width < 20) {
@@ -152,7 +169,11 @@ pub fn table(rows: &[Json], columns: Option<&[String]>, style: &RenderStyle) -> 
 
     let count = rows.len();
     let footer = format!("({count} {})", if count == 1 { "row" } else { "rows" });
-    let footer = if style.color { palette::MUTED.paint(footer).to_string() } else { footer };
+    let footer = if style.color {
+        palette::MUTED.paint(footer).to_string()
+    } else {
+        footer
+    };
     format!("{table}\n{footer}")
 }
 
@@ -207,7 +228,11 @@ fn write_json(out: &mut String, value: &Json, indent: usize) {
             out.push_str("{\n");
             let len = map.len();
             for (i, (key, item)) in map.iter().enumerate() {
-                let _ = write!(out, "{pad}{}: ", palette::KEY.paint(Json::String(key.clone()).to_string()));
+                let _ = write!(
+                    out,
+                    "{pad}{}: ",
+                    palette::KEY.paint(Json::String(key.clone()).to_string())
+                );
                 write_json(out, item, indent + 1);
                 if i + 1 < len {
                     out.push(',');
@@ -223,12 +248,20 @@ fn write_json(out: &mut String, value: &Json, indent: usize) {
 #[must_use]
 pub fn error(error: &EvalError, color: bool) -> String {
     let headline = format!("{}: {}", error.name(), error.message());
-    let mut out = if color { palette::ERROR.paint(headline).to_string() } else { headline };
+    let mut out = if color {
+        palette::ERROR.paint(headline).to_string()
+    } else {
+        headline
+    };
 
     if let Some(stack) = error.stack() {
         for frame in stack.lines() {
             out.push('\n');
-            out.push_str(&if color { palette::MUTED.paint(format!("    {frame}")).to_string() } else { format!("    {frame}") });
+            out.push_str(&if color {
+                palette::MUTED.paint(format!("    {frame}")).to_string()
+            } else {
+                format!("    {frame}")
+            });
         }
     }
     out
@@ -250,7 +283,11 @@ mod tests {
 
     #[test]
     fn renders_a_table_with_a_row_count() {
-        let rendered = table(&[json!({ "id": 1, "title": "Dune" }), json!({ "id": 2, "title": null })], None, &RenderStyle::default());
+        let rendered = table(
+            &[json!({ "id": 1, "title": "Dune" }), json!({ "id": 2, "title": null })],
+            None,
+            &RenderStyle::default(),
+        );
         assert!(rendered.contains("Dune"));
         assert!(rendered.contains("NULL"));
         assert!(rendered.ends_with("(2 rows)"));
@@ -270,7 +307,10 @@ mod tests {
 
     #[test]
     fn strings_print_raw_for_scripts() {
-        let style = RenderStyle { raw_strings: true, ..RenderStyle::default() };
+        let style = RenderStyle {
+            raw_strings: true,
+            ..RenderStyle::default()
+        };
         assert_eq!(render(&Output::Value(json!("hi")), &style).as_deref(), Some("hi"));
         assert_eq!(render(&Output::Undefined, &style), None);
     }

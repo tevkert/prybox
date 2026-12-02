@@ -97,7 +97,11 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
                 timeout: options.timeout,
                 relax_declarations: true,
                 origin: "serve".into(),
-                log_sink: Arc::new(move |level, message| sink.lock().unwrap_or_else(PoisonError::into_inner).push((level, message))),
+                log_sink: Arc::new(move |level, message| {
+                    sink.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((level, message))
+                }),
             },
         )
     };
@@ -150,16 +154,27 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
             Ok(request) => request,
             Err(error) => {
                 let id = value.get("id").cloned().unwrap_or(Json::Null);
-                send(&failure(&id, "ProtocolError", format!("a request is one JSON object per line: {error}")));
+                send(&failure(
+                    &id,
+                    "ProtocolError",
+                    format!("a request is one JSON object per line: {error}"),
+                ));
                 continue;
             }
         };
         let id = request.id.clone();
-        let op = request.op.as_deref().unwrap_or(if request.code.is_some() { "eval" } else { "" });
+        let op = request
+            .op
+            .as_deref()
+            .unwrap_or(if request.code.is_some() { "eval" } else { "" });
         // The session a request runs in, started now if a reset failed or the mode is new...
         let mode = match (op, request.mode.as_deref().map(|text| (text, parse_mode(text)))) {
             ("eval", Some((text, None))) => {
-                send(&failure(&id, "ProtocolError", format!("unknown mode `{text}`: use read-only or dry-run")));
+                send(&failure(
+                    &id,
+                    "ProtocolError",
+                    format!("unknown mode `{text}`: use read-only or dry-run"),
+                ));
                 continue;
             }
             ("eval", Some((_, Some(mode)))) if strictness(mode) < strictness(options.mode) => {
@@ -194,7 +209,9 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
             // Read straight from the session, not through the script's scope, where it would
             // overwrite `_` and run in a transaction...
             ("describe", Some(session)) => {
-                send(&json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": session.describe(), "logs": [], "mode": mode }));
+                send(
+                    &json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": session.describe(), "logs": [], "mode": mode }),
+                );
             }
             ("ping", _) => send(&json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": "pong" })),
             ("quit" | "exit", _) => {
@@ -241,7 +258,11 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
                 }
                 send(&Json::Object(answer));
             }
-            (other, _) => send(&failure(&id, "ProtocolError", format!("unknown op `{other}`: use eval, describe, reset, ping, or quit"))),
+            (other, _) => send(&failure(
+                &id,
+                "ProtocolError",
+                format!("unknown op `{other}`: use eval, describe, reset, ping, or quit"),
+            )),
         }
     }
     Ok(0)

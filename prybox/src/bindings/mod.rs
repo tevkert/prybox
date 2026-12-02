@@ -7,15 +7,15 @@
 #[cfg(feature = "database")]
 pub(crate) mod db;
 mod events;
+pub(crate) mod framework;
 #[cfg(feature = "database")]
 pub(crate) mod models;
 #[cfg(feature = "database")]
 mod pages;
-pub(crate) mod framework;
 pub(crate) mod queue;
-mod requests;
 #[cfg(feature = "redis")]
 mod redis;
+mod requests;
 #[cfg(feature = "database")]
 pub(crate) mod tables;
 
@@ -41,7 +41,9 @@ pub(crate) async fn dispatch(state: Arc<State>, name: String, args: Vec<Json>) -
         #[cfg(feature = "database")]
         name if name.starts_with("query.") => pages::call(&state, name, args).await,
         name if name.starts_with("queue.") => queue::call(&state, name, args).await,
-        name if name.starts_with("event.") || name.starts_with("notification.") => events::call(&state, name, args).await,
+        name if name.starts_with("event.") || name.starts_with("notification.") => {
+            events::call(&state, name, args).await
+        }
         #[cfg(feature = "redis")]
         name if name.starts_with("redis.") => redis::call(&state, args).await,
         "fn" => custom_function(&state, args).await,
@@ -53,10 +55,23 @@ pub(crate) async fn dispatch(state: Arc<State>, name: String, args: Vec<Json>) -
 async fn custom_function(state: &State, args: Args) -> Result<Json, HostError> {
     let name: String = args.get(0)?;
     let arguments: Vec<Json> = args.get_or(1, Vec::new())?;
-    let entry = state.functions.get(&name).ok_or_else(|| HostError::new(format!("no function `{name}` is registered")))?;
+    let entry = state
+        .functions
+        .get(&name)
+        .ok_or_else(|| HostError::new(format!("no function `{name}` is registered")))?;
 
-    let effect = if entry.read_only { Effect::Read } else { Effect::External };
-    guard::check(state.mode(), effect, &format!("calling `{name}` (if it only reads, mark it `#[prybox::expose(read_only)]` or register it with `with_read_fn`)"))?;
+    let effect = if entry.read_only {
+        Effect::Read
+    } else {
+        Effect::External
+    };
+    guard::check(
+        state.mode(),
+        effect,
+        &format!(
+            "calling `{name}` (if it only reads, mark it `#[prybox::expose(read_only)]` or register it with `with_read_fn`)"
+        ),
+    )?;
 
     let call = Arc::clone(&entry.call);
     let app = state.app.clone();
@@ -70,7 +85,8 @@ impl Args {
     /// The argument at `index`, which must be present and of type `T`.
     pub fn get<T: DeserializeOwned>(&self, index: usize) -> Result<T, HostError> {
         let value = self.0.get(index).cloned().unwrap_or(Json::Null);
-        serde_json::from_value(value).map_err(|error| HostError::kind("TypeError", format!("argument {}: {error}", index + 1)))
+        serde_json::from_value(value)
+            .map_err(|error| HostError::kind("TypeError", format!("argument {}: {error}", index + 1)))
     }
 
     /// The argument at `index`, or `default` when it's missing or `null`.
@@ -98,9 +114,17 @@ pub(crate) fn laravel_error(error: laravel::Error) -> HostError {
     let refused = error
         .downcast_ref::<guard::TransactionControl>()
         .map(ToString::to_string)
-        .or_else(|| error.downcast_ref::<guard::MultipleStatements>().map(ToString::to_string));
+        .or_else(|| {
+            error
+                .downcast_ref::<guard::MultipleStatements>()
+                .map(ToString::to_string)
+        });
     if let Some(message) = refused {
-        let kind = if guard::current() == Some(guard::Mode::DryRun) { "DryRunError" } else { "ReadOnlyError" };
+        let kind = if guard::current() == Some(guard::Mode::DryRun) {
+            "DryRunError"
+        } else {
+            "ReadOnlyError"
+        };
         return HostError::kind(kind, message);
     }
     HostError::new(format!("{error:#}"))

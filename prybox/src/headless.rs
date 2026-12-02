@@ -97,7 +97,12 @@ pub fn exit_code(error: &EvalError) -> u8 {
     }
 }
 
-pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, options: Options) -> laravel::Result<u8> {
+pub(crate) async fn run(
+    app: &Application,
+    console: &mut Console,
+    source: &str,
+    options: Options,
+) -> laravel::Result<u8> {
     let logs: Arc<Mutex<Vec<(LogLevel, String)>>> = Arc::default();
     let sink = Arc::clone(&logs);
 
@@ -108,7 +113,11 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
             timeout: options.timeout,
             relax_declarations: false,
             origin: options.origin.into(),
-            log_sink: Arc::new(move |level, message| sink.lock().unwrap_or_else(PoisonError::into_inner).push((level, message))),
+            log_sink: Arc::new(move |level, message| {
+                sink.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((level, message))
+            }),
         },
     )
     .await?;
@@ -137,7 +146,9 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
     let _finished = SetOnDrop(finished);
 
     if let Some(error) = session.schema().error {
-        console.verbose(format!("prybox couldn't read the database schema, so `db.<table>` queries are off: {error}"));
+        console.verbose(format!(
+            "prybox couldn't read the database schema, so `db.<table>` queries are off: {error}"
+        ));
     }
 
     // Included files run first; the first one that fails stops the run, as the script would...
@@ -179,7 +190,12 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
     // Colors only for a person at a terminal, and never with NO_COLOR set (no-color.org)...
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
     let color = !no_color && console.is_interactive() && std::io::stdout().is_terminal();
-    let style = RenderStyle { color, auto_table: true, width: None, raw_strings: true };
+    let style = RenderStyle {
+        color,
+        auto_table: true,
+        width: None,
+        raw_strings: true,
+    };
     for (level, message) in logs {
         match level {
             LogLevel::Warn => console.warn(message),
@@ -197,7 +213,10 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
     }
 
     if evaluation.abandoned_transactions > 0 {
-        console.warn(format!("Rolled back {} transaction(s) the script left open.", evaluation.abandoned_transactions));
+        console.warn(format!(
+            "Rolled back {} transaction(s) the script left open.",
+            evaluation.abandoned_transactions
+        ));
     }
     if let Some(effects) = evaluation.effects.as_ref().filter(|effects| !effects.is_empty()) {
         console.warn("The dry run recorded these instead of sending them:");
@@ -214,7 +233,10 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
             Ok(EXIT_OK)
         }
         Err(error) => {
-            console.error(output::error(error, !no_color && console.is_interactive() && std::io::stderr().is_terminal()));
+            console.error(output::error(
+                error,
+                !no_color && console.is_interactive() && std::io::stderr().is_terminal(),
+            ));
             Ok(exit_code(error))
         }
     }
@@ -265,7 +287,10 @@ pub(crate) fn report(evaluation: &Evaluation, logs: &[(LogLevel, String)], max_r
     report["mode"] = json!(evaluation.mode);
     report["durationMs"] = json!(duration_ms);
     if evaluation.abandoned_transactions > 0 {
-        report["warnings"] = json!([format!("rolled back {} transaction(s) the script left open", evaluation.abandoned_transactions)]);
+        report["warnings"] = json!([format!(
+            "rolled back {} transaction(s) the script left open",
+            evaluation.abandoned_transactions
+        )]);
     }
     if let Some(effects) = evaluation.effects.as_ref().filter(|effects| !effects.is_empty()) {
         report["effects"] = json!(effects);

@@ -67,7 +67,9 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         match flag.as_str() {
             "--manifest-path" | "--command" => {
                 args.next();
-                let value = inline.or_else(|| args.next()).ok_or_else(|| format!("`{flag}` needs a value"))?;
+                let value = inline
+                    .or_else(|| args.next())
+                    .ok_or_else(|| format!("`{flag}` needs a value"))?;
                 if flag == "--manifest-path" {
                     options.manifest_path = Some(PathBuf::from(value));
                 } else {
@@ -98,7 +100,9 @@ fn run(options: Options) -> Result<ExitCode, String> {
     // so in the usual case, a package's own directory, read its Cargo.toml directly...
     let (manifest, package_name) = match &options.manifest_path {
         Some(path) => {
-            let path = path.canonicalize().map_err(|error| format!("can't find {}: {error}", path.display()))?;
+            let path = path
+                .canonicalize()
+                .map_err(|error| format!("can't find {}: {error}", path.display()))?;
             let name = package_name(&path);
             (path, name)
         }
@@ -156,7 +160,11 @@ fn package_name_in(manifest: &str) -> Option<String> {
         if line.starts_with('[') {
             in_package = line == "[package]";
         } else if in_package {
-            if let Some(value) = line.strip_prefix("name").map(str::trim_start).and_then(|rest| rest.strip_prefix('=')) {
+            if let Some(value) = line
+                .strip_prefix("name")
+                .map(str::trim_start)
+                .and_then(|rest| rest.strip_prefix('='))
+            {
                 return Some(value.trim().trim_matches('"').to_owned());
             }
         }
@@ -178,7 +186,13 @@ fn configured_command(root: &Path) -> Option<String> {
 fn build(manifest: &Path, package: Option<&str>, release: bool) -> Result<PathBuf, String> {
     let mut command = cargo();
     command
-        .args(["build", "--quiet", "--bins", "--message-format=json-render-diagnostics", "--manifest-path"])
+        .args([
+            "build",
+            "--quiet",
+            "--bins",
+            "--message-format=json-render-diagnostics",
+            "--manifest-path",
+        ])
         .arg(manifest)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
@@ -199,7 +213,9 @@ fn build(manifest: &Path, package: Option<&str>, release: bool) -> Result<PathBu
     let mut binaries: Vec<(String, PathBuf)> = Vec::new();
     if let Some(stdout) = child.stdout.take() {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            let Ok(message) = serde_json::from_str::<Json>(&line) else { continue };
+            let Ok(message) = serde_json::from_str::<Json>(&line) else {
+                continue;
+            };
             if message["reason"] != "compiler-artifact" {
                 continue;
             }
@@ -208,7 +224,9 @@ fn build(manifest: &Path, package: Option<&str>, release: bool) -> Result<PathBu
                 .as_str()
                 .and_then(|path| Path::new(path).parent().map(Path::to_path_buf))
                 .is_some_and(|directory| Some(&directory) == manifest_directory.as_ref());
-            if let (true, Some(path), Some(name)) = (ours, message["executable"].as_str(), message["target"]["name"].as_str()) {
+            if let (true, Some(path), Some(name)) =
+                (ours, message["executable"].as_str(), message["target"]["name"].as_str())
+            {
                 binaries.push((name.to_owned(), PathBuf::from(path)));
             }
         }
@@ -229,7 +247,10 @@ fn build(manifest: &Path, package: Option<&str>, release: bool) -> Result<PathBu
             .map(|(_, path)| path.clone())
             .ok_or_else(|| {
                 let names: Vec<&str> = many.iter().map(|(name, _)| name.as_str()).collect();
-                format!("the app has several binaries ({}); keep one, or name the app's after the package", names.join(", "))
+                format!(
+                    "the app has several binaries ({}); keep one, or name the app's after the package",
+                    names.join(", ")
+                )
             }),
     }
 }
@@ -243,7 +264,11 @@ fn stable_link(executable: &Path) -> Result<PathBuf, String> {
     let directory = executable.parent().unwrap_or(Path::new(".")).join(".prybox");
     let link = directory.join(executable.file_name().unwrap_or_default());
 
-    let identity = |path: &Path| std::fs::metadata(path).ok().map(|metadata| (metadata.len(), metadata.modified().ok()));
+    let identity = |path: &Path| {
+        std::fs::metadata(path)
+            .ok()
+            .map(|metadata| (metadata.len(), metadata.modified().ok()))
+    };
     let current = identity(executable).ok_or_else(|| format!("{} is missing", executable.display()))?;
     if identity(&link) == Some(current) {
         return Ok(link);
@@ -252,10 +277,15 @@ fn stable_link(executable: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&directory).map_err(|error| format!("can't create {}: {error}", directory.display()))?;
     // Made under a name of this process's own, then renamed over the link, so two launches at
     // once never write to a link the other made, which may be the binary itself...
-    let staged = directory.join(format!("{}.{}", executable.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    let staged = directory.join(format!(
+        "{}.{}",
+        executable.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&staged);
     if std::fs::hard_link(executable, &staged).is_err() {
-        std::fs::copy(executable, &staged).map_err(|error| format!("can't copy the binary to {}: {error}", staged.display()))?;
+        std::fs::copy(executable, &staged)
+            .map_err(|error| format!("can't copy the binary to {}: {error}", staged.display()))?;
         let modified = std::fs::metadata(executable).and_then(|metadata| metadata.modified());
         if let (Ok(modified), Ok(file)) = (modified, std::fs::File::options().write(true).open(&staged)) {
             let _ = file.set_modified(modified);
@@ -280,7 +310,9 @@ fn exec(mut command: std::process::Command) -> Result<ExitCode, String> {
 /// Windows has no `exec`: run the console, and pass its exit code on.
 #[cfg(not(unix))]
 fn exec(mut command: std::process::Command) -> Result<ExitCode, String> {
-    let status = command.status().map_err(|error| format!("can't start the app: {error}"))?;
+    let status = command
+        .status()
+        .map_err(|error| format!("can't start the app: {error}"))?;
     Ok(ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1)))
 }
 
@@ -300,7 +332,10 @@ mod tests {
         assert_eq!(options.passthrough, ["-e", "1", "--json"]);
 
         let options = parse(args(&["-e", "--release"])).unwrap();
-        assert!(!options.release, "after the first console argument, everything is the console's");
+        assert!(
+            !options.release,
+            "after the first console argument, everything is the console's"
+        );
         assert_eq!(options.passthrough, ["-e", "--release"]);
 
         let options = parse(args(&["--", "--help"])).unwrap();
@@ -328,7 +363,12 @@ mod tests {
         let modified = std::fs::metadata(&binary).unwrap().modified().unwrap();
         std::fs::remove_file(&binary).unwrap();
         std::fs::write(&binary, b"build one").unwrap();
-        std::fs::File::options().write(true).open(&binary).unwrap().set_modified(modified).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&binary)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
         let before = std::fs::metadata(&link).unwrap().modified().unwrap();
         assert_eq!(stable_link(&binary).unwrap(), link);
         assert_eq!(std::fs::metadata(&link).unwrap().modified().unwrap(), before);

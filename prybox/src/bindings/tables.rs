@@ -156,8 +156,14 @@ struct OrderBy {
 #[serde(untagged)]
 enum Selected {
     Column(String),
-    Aggregate { aggregate: String, column: String, alias: Option<String> },
-    Raw { raw: String },
+    Aggregate {
+        aggregate: String,
+        column: String,
+        alias: Option<String>,
+    },
+    Raw {
+        raw: String,
+    },
 }
 
 /// `join("users", "users.id", "=", "books.user_id")`, and its `left`, `right`, and `cross` kinds.
@@ -303,7 +309,10 @@ pub(crate) struct Columns {
 
 impl Columns {
     fn of(base: Option<TableInfo>) -> Self {
-        Self { base, ..Self::default() }
+        Self {
+            base,
+            ..Self::default()
+        }
     }
 
     /// The column's table, as far as the schema says.
@@ -311,32 +320,52 @@ impl Columns {
         match column.rsplit_once('.') {
             Some((qualifier, _)) => {
                 let base = self.base.as_ref().filter(|table| table.name == qualifier);
-                base.or_else(|| self.joined.iter().find(|(name, _)| name == qualifier).and_then(|(_, table)| table.as_ref()))
-                    .or(if self.joined.is_empty() { self.base.as_ref() } else { None })
+                base.or_else(|| {
+                    self.joined
+                        .iter()
+                        .find(|(name, _)| name == qualifier)
+                        .and_then(|(_, table)| table.as_ref())
+                })
+                .or(if self.joined.is_empty() {
+                    self.base.as_ref()
+                } else {
+                    None
+                })
             }
             None => {
                 let bare = column;
                 if self.base.as_ref().is_some_and(|table| table.column(bare).is_some()) {
                     return self.base.as_ref();
                 }
-                self.joined.iter().filter_map(|(_, table)| table.as_ref()).find(|table| table.column(bare).is_some())
+                self.joined
+                    .iter()
+                    .filter_map(|(_, table)| table.as_ref())
+                    .find(|table| table.column(bare).is_some())
             }
         }
     }
 
     fn type_of(&self, column: &str) -> Option<&str> {
         let bare = column.rsplit('.').next().unwrap_or(column);
-        self.table_of(column)?.column(bare).map(crate::schema::ColumnInfo::bind_type)
+        self.table_of(column)?
+            .column(bare)
+            .map(crate::schema::ColumnInfo::bind_type)
     }
 
     fn check(&self, column: &str) -> Result<(), HostError> {
         let Some(base) = &self.base else { return Ok(()) };
         let bare = column.rsplit('.').next().unwrap_or(column);
         if let Some((qualifier, _)) = column.rsplit_once('.') {
-            if !self.joined.is_empty() && qualifier != base.name && !self.joined.iter().any(|(name, _)| name == qualifier) {
+            if !self.joined.is_empty()
+                && qualifier != base.name
+                && !self.joined.iter().any(|(name, _)| name == qualifier)
+            {
                 let mut names: Vec<&str> = vec![base.name.as_str()];
                 names.extend(self.joined.iter().map(|(name, _)| name.as_str()));
-                return Err(HostError::new(format!("no table `{qualifier}` in this query; it reads {}", names.join(", "))));
+                return Err(HostError::new(format!(
+                    "no table `{qualifier}` in this query; it reads {}",
+                    names.join(", ")
+                )));
             }
             return match self.table_of(column) {
                 Some(table) if table.column(bare).is_none() => Err(HostError::new(format!(
@@ -427,7 +456,9 @@ impl Compiled {
     }
 
     fn table_name(&self) -> String {
-        self.table.as_ref().map_or_else(|| "the table".into(), |table| format!("`{}`", table.name))
+        self.table
+            .as_ref()
+            .map_or_else(|| "the table".into(), |table| format!("`{}`", table.name))
     }
 
     /// The primary key, qualified by the table's name when the query joins others that may have a
@@ -466,7 +497,11 @@ impl Compiled {
             return Ok(());
         }
         match super::models::secret_owner(state, self.connection.as_deref(), &self.table_ident(), column) {
-            Some(model) => Err(HostError::new(format!("`{}.{column}` is secret, so the `{}` model won't show it", self.table_ident(), model.name))),
+            Some(model) => Err(HostError::new(format!(
+                "`{}.{column}` is secret, so the `{}` model won't show it",
+                self.table_ident(),
+                model.name
+            ))),
             None => Ok(()),
         }
     }
@@ -488,8 +523,13 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
     let model_name = args.raw(0)["model"].as_str().map(str::to_owned);
     let model = model_name.and_then(|name| state.models.iter().find(|model| model.name == name).copied());
     let spec: Spec = args.get(0)?;
-    let connection = model.as_ref().map_or(spec.connection.clone(), |model| model.connection.map(str::to_owned));
-    state.prepare_connection(connection.as_deref()).await.map_err(laravel_error)?;
+    let connection = model
+        .as_ref()
+        .map_or(spec.connection.clone(), |model| model.connection.map(str::to_owned));
+    state
+        .prepare_connection(connection.as_deref())
+        .await
+        .map_err(laravel_error)?;
     prepare(state, &spec, model.as_ref()).await;
     if let Some(scope) = spec.scopes.first() {
         return Err(HostError::new(format!(
@@ -498,31 +538,43 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
     }
     let compiled = compile(state, spec, model.as_ref())?;
     let mode = state.mode();
-    let writes = matches!(name, "table.insert" | "table.create" | "table.update" | "table.delete" | "table.increment");
+    let writes = matches!(
+        name,
+        "table.insert" | "table.create" | "table.update" | "table.delete" | "table.increment"
+    );
     if writes && compiled.reshaped {
-        return Err(HostError::new("joins, groups, and distinct are for reading; write through the table's own query"));
+        return Err(HostError::new(
+            "joins, groups, and distinct are for reading; write through the table's own query",
+        ));
     }
 
     match name {
         "table.get" => {
-            let rows = state.in_transaction(compiled.builder.into_query().select()).await.map_err(laravel_error)?;
+            let rows = state
+                .in_transaction(compiled.builder.into_query().select())
+                .await
+                .map_err(laravel_error)?;
             convert::rows_to_json(&rows).map_err(laravel_error)
         }
-        "table.first" => {
-            first(state, compiled.builder).await
-        }
+        "table.first" => first(state, compiled.builder).await,
         "table.find" => {
             let id = args.raw(1);
             let key = compiled.key();
             let value = compiled.bind(&key, &id);
             first(state, compiled.builder.filter(col(&key).eq(value))).await
         }
-        "table.count" => {
-            Ok(json!(state.in_transaction(compiled.builder.count()).await.map_err(laravel_error)?))
-        }
-        "table.exists" => {
-            Ok(json!(state.in_transaction(compiled.builder.exists()).await.map_err(laravel_error)?))
-        }
+        "table.count" => Ok(json!(
+            state
+                .in_transaction(compiled.builder.count())
+                .await
+                .map_err(laravel_error)?
+        )),
+        "table.exists" => Ok(json!(
+            state
+                .in_transaction(compiled.builder.exists())
+                .await
+                .map_err(laravel_error)?
+        )),
         "table.pluck" => {
             let column: String = args.get(1)?;
             compiled.columns.check(&column)?;
@@ -531,7 +583,11 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
             // A query whose selection has the column keeps it, as Laravel's `pluck` does, so its
             // aliases still work in `having`; the value comes from the row by name...
             let selected = compiled.selected && compiled.selection.iter().any(|picked| selects(picked, &column));
-            let query = if selected { compiled.builder.into_query() } else { compiled.builder.select([col(&column)]).into_query() };
+            let query = if selected {
+                compiled.builder.into_query()
+            } else {
+                compiled.builder.select([col(&column)]).into_query()
+            };
             let rows = state.in_transaction(query.select()).await.map_err(laravel_error)?;
             let rows = convert::rows_to_json(&rows).map_err(laravel_error)?;
             Ok(Json::Array(
@@ -540,7 +596,11 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
                     .flatten()
                     .map(|row| {
                         let fields = row.as_object();
-                        let value = if selected { fields.and_then(|o| o.get(&name).cloned()) } else { fields.and_then(|o| o.values().next().cloned()) };
+                        let value = if selected {
+                            fields.and_then(|o| o.get(&name).cloned())
+                        } else {
+                            fields.and_then(|o| o.values().next().cloned())
+                        };
                         value.unwrap_or(Json::Null)
                     })
                     .collect(),
@@ -561,10 +621,22 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
             let column = column.as_str();
             let value = match function.as_str() {
                 // A sum of no rows is 0, as in Laravel.
-                "sum" => state.in_transaction(builder.sum::<Shown>(column)).await.map(|sum| sum.map_or(json!(0), |sum| sum.0)),
-                "avg" => state.in_transaction(builder.avg(column)).await.map(|avg| avg.map_or(Json::Null, convert::float)),
-                "min" => state.in_transaction(builder.min::<Shown>(column)).await.map(|min| min.map_or(Json::Null, |min| min.0)),
-                "max" => state.in_transaction(builder.max::<Shown>(column)).await.map(|max| max.map_or(Json::Null, |max| max.0)),
+                "sum" => state
+                    .in_transaction(builder.sum::<Shown>(column))
+                    .await
+                    .map(|sum| sum.map_or(json!(0), |sum| sum.0)),
+                "avg" => state
+                    .in_transaction(builder.avg(column))
+                    .await
+                    .map(|avg| avg.map_or(Json::Null, convert::float)),
+                "min" => state
+                    .in_transaction(builder.min::<Shown>(column))
+                    .await
+                    .map(|min| min.map_or(Json::Null, |min| min.0)),
+                "max" => state
+                    .in_transaction(builder.max::<Shown>(column))
+                    .await
+                    .map(|max| max.map_or(Json::Null, |max| max.0)),
                 other => return Err(HostError::new(format!("unknown aggregate `{other}`"))),
             };
             let value = value.map_err(laravel_error)?;
@@ -580,9 +652,18 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
 
         "table.insert" => {
             let rows: Vec<serde_json::Map<String, Json>> = args.get(1)?;
-            guard::check(mode, Effect::DatabaseWrite, &format!("inserting into {}", compiled.table_name()))?;
+            guard::check(
+                mode,
+                Effect::DatabaseWrite,
+                &format!("inserting into {}", compiled.table_name()),
+            )?;
             for row in &rows {
-                super::models::check_secret_columns(state, compiled.connection.as_deref(), &compiled.table_ident(), row.keys())?;
+                super::models::check_secret_columns(
+                    state,
+                    compiled.connection.as_deref(),
+                    &compiled.table_ident(),
+                    row.keys(),
+                )?;
             }
             if rows.is_empty() {
                 return Ok(json!(0));
@@ -607,14 +688,15 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
                         let (_, rows) = groups.pop().expect("one group");
                         return builder.insert(rows).await;
                     }
-                    connection.transaction(async |_| {
-                        let mut inserted = 0;
-                        for (_, rows) in groups {
-                            inserted += builder.insert(rows).await?;
-                        }
-                        Ok(inserted)
-                    })
-                    .await
+                    connection
+                        .transaction(async |_| {
+                            let mut inserted = 0;
+                            for (_, rows) in groups {
+                                inserted += builder.insert(rows).await?;
+                            }
+                            Ok(inserted)
+                        })
+                        .await
                 })
                 .await
                 .map_err(laravel_error)?;
@@ -622,33 +704,74 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         }
         "table.create" => {
             let attributes: serde_json::Map<String, Json> = args.get(1)?;
-            guard::check(mode, Effect::DatabaseWrite, &format!("creating a row in {}", compiled.table_name()))?;
-            super::models::check_secret_columns(state, compiled.connection.as_deref(), &compiled.table_ident(), attributes.keys())?;
+            guard::check(
+                mode,
+                Effect::DatabaseWrite,
+                &format!("creating a row in {}", compiled.table_name()),
+            )?;
+            super::models::check_secret_columns(
+                state,
+                compiled.connection.as_deref(),
+                &compiled.table_ident(),
+                attributes.keys(),
+            )?;
             create(state, &compiled, &attributes).await
         }
         "table.update" => {
             let changes: serde_json::Map<String, Json> = args.get(1)?;
             let everything: bool = args.get_or(2, false)?;
-            guard::check(mode, Effect::DatabaseWrite, &format!("updating {}", compiled.table_name()))?;
-            super::models::check_secret_columns(state, compiled.connection.as_deref(), &compiled.table_ident(), changes.keys())?;
+            guard::check(
+                mode,
+                Effect::DatabaseWrite,
+                &format!("updating {}", compiled.table_name()),
+            )?;
+            super::models::check_secret_columns(
+                state,
+                compiled.connection.as_deref(),
+                &compiled.table_ident(),
+                changes.keys(),
+            )?;
             require_constraint(&compiled, everything, "update", "updateAll")?;
             let mut values = values(&compiled, &changes, false)?;
-            if compiled.table.as_ref().is_some_and(|table| table.column("updated_at").is_some_and(is_timestamp)) && !changes.contains_key("updated_at") {
+            if compiled
+                .table
+                .as_ref()
+                .is_some_and(|table| table.column("updated_at").is_some_and(is_timestamp))
+                && !changes.contains_key("updated_at")
+            {
                 values = values.set("updated_at", db::Value::Timestamp(Some(laravel::now().timestamp())));
             }
-            Ok(json!(state.in_transaction(compiled.builder.update(values)).await.map_err(laravel_error)?))
+            Ok(json!(
+                state
+                    .in_transaction(compiled.builder.update(values))
+                    .await
+                    .map_err(laravel_error)?
+            ))
         }
         "table.delete" => {
             let everything: bool = args.get_or(1, false)?;
-            guard::check(mode, Effect::DatabaseWrite, &format!("deleting from {}", compiled.table_name()))?;
+            guard::check(
+                mode,
+                Effect::DatabaseWrite,
+                &format!("deleting from {}", compiled.table_name()),
+            )?;
             require_constraint(&compiled, everything, "delete", "deleteAll")?;
-            Ok(json!(state.in_transaction(compiled.builder.delete()).await.map_err(laravel_error)?))
+            Ok(json!(
+                state
+                    .in_transaction(compiled.builder.delete())
+                    .await
+                    .map_err(laravel_error)?
+            ))
         }
         "table.increment" => {
             let column: String = args.get(1)?;
             let amount: f64 = args.get(2)?;
             check_column(compiled.table.as_ref(), &column)?;
-            guard::check(mode, Effect::DatabaseWrite, &format!("incrementing {}.{column}", compiled.table_name()))?;
+            guard::check(
+                mode,
+                Effect::DatabaseWrite,
+                &format!("incrementing {}.{column}", compiled.table_name()),
+            )?;
             require_constraint(&compiled, false, "increment", "where(...)")?;
             let changed = if amount.fract() == 0.0 {
                 #[allow(clippy::cast_possible_truncation)]
@@ -665,12 +788,19 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
 }
 
 async fn first(state: &State, builder: Builder) -> Result<Json, HostError> {
-    let row = state.in_transaction(builder.limit(1).into_query().select_one()).await.map_err(laravel_error)?;
+    let row = state
+        .in_transaction(builder.limit(1).into_query().select_one())
+        .await
+        .map_err(laravel_error)?;
     row.map_or(Ok(Json::Null), |row| convert::row_to_json(&row).map_err(laravel_error))
 }
 
 /// Insert one row and return it as the database stored it, with its key and defaults.
-async fn create(state: &State, compiled: &Compiled, attributes: &serde_json::Map<String, Json>) -> Result<Json, HostError> {
+async fn create(
+    state: &State,
+    compiled: &Compiled,
+    attributes: &serde_json::Map<String, Json>,
+) -> Result<Json, HostError> {
     let row = values(compiled, attributes, true)?;
     // The primary key's columns, `id` when the schema doesn't say...
     let keys: Vec<String> = match &compiled.table {
@@ -680,16 +810,32 @@ async fn create(state: &State, compiled: &Compiled, attributes: &serde_json::Map
     let generated = match (keys.as_slice(), &compiled.table) {
         ([key], _) if attributes.contains_key(key) => None,
         ([key], None) => Some(key.clone()),
-        ([key], Some(table)) => table.column(key).filter(|column| column.auto_increment || is_integer(&column.type_name)).map(|_| key.clone()),
+        ([key], Some(table)) => table
+            .column(key)
+            .filter(|column| column.auto_increment || is_integer(&column.type_name))
+            .map(|_| key.clone()),
         _ => None,
     };
 
     let found: Vec<(String, Json)> = if let Some(key) = generated {
-        let id = state.in_transaction(compiled.builder.insert_get_id(row, &key)).await.map_err(laravel_error)?;
+        let id = state
+            .in_transaction(compiled.builder.insert_get_id(row, &key))
+            .await
+            .map_err(laravel_error)?;
         vec![(key, json!(id))]
     } else {
-        state.in_transaction(compiled.builder.insert(row)).await.map_err(laravel_error)?;
-        keys.iter().map_while(|key| attributes.get(key).filter(|value| !value.is_null()).map(|value| (key.clone(), value.clone()))).collect()
+        state
+            .in_transaction(compiled.builder.insert(row))
+            .await
+            .map_err(laravel_error)?;
+        keys.iter()
+            .map_while(|key| {
+                attributes
+                    .get(key)
+                    .filter(|value| !value.is_null())
+                    .map(|value| (key.clone(), value.clone()))
+            })
+            .collect()
     };
 
     // Without the whole key, such as when the database generates a UUID, the row can't be found
@@ -697,7 +843,11 @@ async fn create(state: &State, compiled: &Compiled, attributes: &serde_json::Map
     if found.is_empty() || found.len() != keys.len() {
         return Ok(Json::Object(attributes.clone()));
     }
-    let mut lookup = if compiled.table.is_some() { compiled.table_query() } else { compiled.builder.clone() };
+    let mut lookup = if compiled.table.is_some() {
+        compiled.table_query()
+    } else {
+        compiled.builder.clone()
+    };
     for (key, value) in &found {
         lookup = lookup.filter(col(key).eq(compiled.bind(key, value)));
     }
@@ -708,7 +858,9 @@ async fn create(state: &State, compiled: &Compiled, attributes: &serde_json::Map
 /// column, or text, but not a number such as a Unix time.
 fn is_timestamp(column: &crate::schema::ColumnInfo) -> bool {
     let kind = column.type_name.to_ascii_uppercase();
-    !["INT", "NUMERIC", "DECIMAL", "REAL", "FLOAT", "DOUBLE", "BOOL"].iter().any(|number| kind.contains(number))
+    !["INT", "NUMERIC", "DECIMAL", "REAL", "FLOAT", "DOUBLE", "BOOL"]
+        .iter()
+        .any(|number| kind.contains(number))
 }
 
 fn is_integer(type_name: &str) -> bool {
@@ -747,14 +899,24 @@ fn require_constraint(compiled: &Compiled, everything: bool, method: &str, alter
 /// Read the details of the tables a query uses, before it compiles: its own, the ones it joins,
 /// and those its `whereHas` clauses follow.
 pub(crate) async fn prepare(state: &State, spec: &Spec, model: Option<&crate::models::ModelOps>) {
-    fn related(state: &State, wheres: &[Where], model: Option<&crate::models::ModelOps>, found: &mut Vec<(Option<String>, String)>) {
+    fn related(
+        state: &State,
+        wheres: &[Where],
+        model: Option<&crate::models::ModelOps>,
+        found: &mut Vec<(Option<String>, String)>,
+    ) {
         for clause in wheres {
             match clause {
                 Where::Group { wheres, .. } => related(state, wheres, model, found),
                 Where::Has { relation, wheres, .. } => {
-                    let Some(handle) = model.and_then(|model| (model.relation)(relation)) else { continue };
+                    let Some(handle) = model.and_then(|model| (model.relation)(relation)) else {
+                        continue;
+                    };
                     let related_model = state.models.iter().find(|ops| ops.table == handle.table);
-                    found.push((related_model.and_then(|ops| ops.connection).map(str::to_owned), handle.table.to_owned()));
+                    found.push((
+                        related_model.and_then(|ops| ops.connection).map(str::to_owned),
+                        handle.table.to_owned(),
+                    ));
                     related(state, wheres, related_model, found);
                 }
                 _ => {}
@@ -767,14 +929,22 @@ pub(crate) async fn prepare(state: &State, spec: &Spec, model: Option<&crate::mo
         None => spec.connection.clone(),
     };
     let mut tables = vec![(connection.clone(), spec.table.clone())];
-    tables.extend(spec.joins.iter().map(|join| (connection.clone(), split_alias(&join.table).0.to_owned())));
+    tables.extend(
+        spec.joins
+            .iter()
+            .map(|join| (connection.clone(), split_alias(&join.table).0.to_owned())),
+    );
     related(state, &spec.wheres, model, &mut tables);
     for (connection, table) in tables {
         state.ensure_tables(connection.as_deref(), &[table]).await;
     }
 }
 
-pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::ModelOps>) -> Result<Compiled, HostError> {
+pub(crate) fn compile(
+    state: &State,
+    spec: Spec,
+    model: Option<&crate::models::ModelOps>,
+) -> Result<Compiled, HostError> {
     // A model's queries run on the model's connection, as its own `query()` would...
     let connection_name: Option<String> = match model {
         Some(model) => model.connection.map(str::to_owned),
@@ -790,7 +960,10 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
             return Err(HostError::new(format!(
                 "no table named `{}`{}{}. Run /reload if you created it after the session started",
                 spec.table,
-                connection_name.as_deref().map(|name| format!(" on the `{name}` connection")).unwrap_or_default(),
+                connection_name
+                    .as_deref()
+                    .map(|name| format!(" on the `{name}` connection"))
+                    .unwrap_or_default(),
                 suggest(&spec.table, schema.tables.iter().map(|t| t.name.as_str()))
             )));
         }
@@ -805,7 +978,9 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
     let mut columns = Columns::of(table.clone());
     for join in &spec.joins {
         let (name, alias) = split_alias(&join.table);
-        let info = state.with_schema(connection_name.as_deref(), |schema| schema.table(name).filter(|table| table.loaded).cloned());
+        let info = state.with_schema(connection_name.as_deref(), |schema| {
+            schema.table(name).filter(|table| table.loaded).cloned()
+        });
         columns.joined.push((alias.unwrap_or(name).to_owned(), info));
     }
     if let Some(selections) = &spec.select {
@@ -817,10 +992,17 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
             }
         }
     }
-    let context = Context { state, columns: columns.clone(), driver, model };
+    let context = Context {
+        state,
+        columns: columns.clone(),
+        driver,
+        model,
+    };
     let condition = context.conditions(spec.wheres.into_iter().collect(), &mut Vec::new())?;
     if !spec.scopes.is_empty() && model.is_none() {
-        return Err(HostError::new("scopes belong to models; use a model, such as `Post`, rather than the table"));
+        return Err(HostError::new(
+            "scopes belong to models; use a model, such as `Post`, rather than the table",
+        ));
     }
 
     let mut builder = db::table(spec.table.as_str());
@@ -833,7 +1015,11 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
             (Some(first), Some(second)) => {
                 columns.check(first)?;
                 columns.check(second)?;
-                Some(compare(col(first), join.operator.as_deref().unwrap_or("="), col(second))?)
+                Some(compare(
+                    col(first),
+                    join.operator.as_deref().unwrap_or("="),
+                    col(second),
+                )?)
             }
             _ => None,
         };
@@ -843,7 +1029,11 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
             ("inner", Some(on)) => builder.join(source, on),
             ("left", Some(on)) => builder.left_join(source, on),
             ("right", Some(on)) => builder.right_join(source, on),
-            (kind, _) => return Err(HostError::new(format!("a {kind} join needs two columns to match, as in join(\"users\", \"users.id\", \"books.user_id\")"))),
+            (kind, _) => {
+                return Err(HostError::new(format!(
+                    "a {kind} join needs two columns to match, as in join(\"users\", \"users.id\", \"books.user_id\")"
+                )));
+            }
         };
     }
     if let Some(condition) = &condition {
@@ -854,7 +1044,11 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
     let constrained = condition.is_some() || !spec.scopes.is_empty();
     let mut compiled = Compiled {
         builder,
-        plan: Plan { condition, scopes: spec.scopes.clone(), ..Plan::default() },
+        plan: Plan {
+            condition,
+            scopes: spec.scopes.clone(),
+            ..Plan::default()
+        },
         table,
         connection: connection_name.clone(),
         driver,
@@ -882,7 +1076,11 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
                         None => col(column).into(),
                     }
                 }
-                Selected::Aggregate { aggregate: function, column, alias } => {
+                Selected::Aggregate {
+                    aggregate: function,
+                    column,
+                    alias,
+                } => {
                     compiled.selection.extend(alias.clone());
                     if column != "*" {
                         columns.check(column)?;
@@ -895,7 +1093,11 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
                 }
                 Selected::Raw { raw: sql } => {
                     compiled.selection.extend(raw_aliases(sql));
-                    if sql.split(',').map(str::trim).any(|piece| piece == "*" || piece.ends_with(".*")) {
+                    if sql
+                        .split(',')
+                        .map(str::trim)
+                        .any(|piece| piece == "*" || piece.ends_with(".*"))
+                    {
                         compiled.selection.push("*".to_owned());
                     }
                     raw(sql).into()
@@ -919,7 +1121,11 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
         let selected_as = |name: &str| -> Result<Option<db::Expr>, HostError> {
             for selection in spec.select.iter().flatten() {
                 match selection {
-                    Selected::Aggregate { aggregate: function, column, alias: Some(alias) } if alias == name => {
+                    Selected::Aggregate {
+                        aggregate: function,
+                        column,
+                        alias: Some(alias),
+                    } if alias == name => {
                         return aggregate(function, column).map(Some);
                     }
                     Selected::Column(column) => {
@@ -942,9 +1148,11 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
         };
         let selected_column = |name: &str| -> Option<(String, Option<String>)> {
             spec.select.iter().flatten().find_map(|selection| match selection {
-                Selected::Aggregate { aggregate: function, column, alias: Some(alias) } if alias == name => {
-                    Some((column.clone(), Some(function.clone())))
-                }
+                Selected::Aggregate {
+                    aggregate: function,
+                    column,
+                    alias: Some(alias),
+                } if alias == name => Some((column.clone(), Some(function.clone()))),
                 Selected::Column(column) => match split_alias(column) {
                     (column, Some(alias)) if alias == name => Some((column.to_owned(), None)),
                     _ => None,
@@ -966,7 +1174,11 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
                 (None, None, Some(column)) => match selected_as(column)? {
                     Some(expr) => {
                         let (source, function) = selected_column(column).unwrap_or_else(|| (column.clone(), None));
-                        compare(expr, &having.operator, bind(&source, function.as_deref(), &having.value))?
+                        compare(
+                            expr,
+                            &having.operator,
+                            bind(&source, function.as_deref(), &having.value),
+                        )?
                     }
                     None => {
                         columns.check(column)?;
@@ -980,8 +1192,10 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
                 _ => groups.push(vec![condition]),
             }
         }
-        if let Some(condition) =
-            groups.into_iter().filter_map(|group| group.into_iter().reduce(|a, b| a & b)).reduce(|a, b| a | b)
+        if let Some(condition) = groups
+            .into_iter()
+            .filter_map(|group| group.into_iter().reduce(|a, b| a & b))
+            .reduce(|a, b| a | b)
         {
             compiled.builder = compiled.builder.having(condition);
         }
@@ -998,7 +1212,11 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
             }
             (None, Some(column)) => {
                 columns.check(column)?;
-                if order.direction == "desc" { col(column).desc() } else { col(column).asc() }
+                if order.direction == "desc" {
+                    col(column).desc()
+                } else {
+                    col(column).asc()
+                }
             }
             (None, None) => return Err(HostError::new("orderBy(..) needs a column")),
         };
@@ -1036,7 +1254,9 @@ impl Context<'_> {
         for clause in clauses {
             let boolean = clause.boolean();
             // An empty group adds nothing, as in Laravel.
-            let Some(condition) = self.condition(clause, depth)? else { continue };
+            let Some(condition) = self.condition(clause, depth)? else {
+                continue;
+            };
             match (boolean, groups.last_mut()) {
                 (Boolean::And, Some(group)) => group.push(condition),
                 _ => groups.push(vec![condition]),
@@ -1052,7 +1272,12 @@ impl Context<'_> {
         let columns = &self.columns;
         Ok(Some(match clause {
             Where::Raw { sql, .. } => Condition::from(raw(&sql)),
-            Where::Basic { column, operator, value, .. } => {
+            Where::Basic {
+                column,
+                operator,
+                value,
+                ..
+            } => {
                 columns.check(&column)?;
                 let value = self.bind(&column, &value);
                 let expr = col(&column);
@@ -1093,20 +1318,31 @@ impl Context<'_> {
             }
             Where::Group { wheres, .. } => return self.conditions(wheres, depth),
             Where::Scope { name, .. } => {
-                let model = self.model.ok_or_else(|| HostError::new(format!("`{name}` is a scope, and scopes belong to models")))?;
+                let model = self
+                    .model
+                    .ok_or_else(|| HostError::new(format!("`{name}` is a scope, and scopes belong to models")))?;
                 (model.condition_scope)(&name).ok_or_else(|| {
                     let mut message = format!("`{}` has no condition scope `{name}`", model.name);
                     if model.builder_scopes.contains(&name.as_str()) {
-                        message.push_str(" (it's a builder scope, so it applies to the whole query and can't be inside a group)");
+                        message.push_str(
+                            " (it's a builder scope, so it applies to the whole query and can't be inside a group)",
+                        );
                     } else {
                         message.push_str(&format!(". Its scopes: {}", scope_list(model)));
                     }
                     HostError::new(message)
                 })?
             }
-            Where::Has { relation, wheres, negate, .. } => {
+            Where::Has {
+                relation,
+                wheres,
+                negate,
+                ..
+            } => {
                 let model = self.model.ok_or_else(|| {
-                    HostError::new(format!("whereHas(\"{relation}\") needs a model, such as `User`, rather than a table"))
+                    HostError::new(format!(
+                        "whereHas(\"{relation}\") needs a model, such as `User`, rather than a table"
+                    ))
                 })?;
                 if depth.len() > 8 {
                     return Err(HostError::new("whereHas is nested too deeply"));
@@ -1115,7 +1351,11 @@ impl Context<'_> {
                     HostError::new(format!(
                         "`{}` has no relation `{relation}` that whereHas can follow. Its relations: {}",
                         model.name,
-                        if model.relations.is_empty() { "none".to_owned() } else { model.relations.join(", ") }
+                        if model.relations.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            model.relations.join(", ")
+                        }
                     ))
                 })?;
                 // The conditions inside filter the related model's table...
@@ -1125,8 +1365,8 @@ impl Context<'_> {
                     columns: Columns::of(
                         self.state
                             .with_schema(related_model.and_then(|model| model.connection), |schema| {
-                            schema.table(handle.table).filter(|table| table.loaded).cloned()
-                        }),
+                                schema.table(handle.table).filter(|table| table.loaded).cloned()
+                            }),
                     ),
                     driver: self.driver,
                     model: related_model,
@@ -1142,8 +1382,17 @@ impl Context<'_> {
 }
 
 fn scope_list(model: &crate::models::ModelOps) -> String {
-    let scopes: Vec<&str> = model.condition_scopes.iter().chain(model.builder_scopes).copied().collect();
-    if scopes.is_empty() { "none".to_owned() } else { scopes.join(", ") }
+    let scopes: Vec<&str> = model
+        .condition_scopes
+        .iter()
+        .chain(model.builder_scopes)
+        .copied()
+        .collect();
+    if scopes.is_empty() {
+        "none".to_owned()
+    } else {
+        scopes.join(", ")
+    }
 }
 
 fn check_column(table: Option<&TableInfo>, column: &str) -> Result<(), HostError> {
@@ -1188,7 +1437,10 @@ mod tests {
 
     #[test]
     fn suggests_close_names() {
-        assert_eq!(suggest("titel", ["id", "title", "author_id"].into_iter()), ", did you mean `title`?");
+        assert_eq!(
+            suggest("titel", ["id", "title", "author_id"].into_iter()),
+            ", did you mean `title`?"
+        );
         assert_eq!(suggest("zzz", ["id", "title"].into_iter()), "");
     }
 }
@@ -1204,8 +1456,8 @@ impl laravel::db::FromRow for JsonRow {
 
 /// A table query's rows in pages, through the query builder's `chunk` or `chunk_by_id`.
 pub(crate) fn pages(compiled: Compiled, paging: crate::models::Paging, size: u64) -> crate::models::Pages {
-    use futures_util::TryStreamExt as _;
     use crate::models::Paging;
+    use futures_util::TryStreamExt as _;
     let key = compiled.key();
     let rows = match paging {
         Paging::Offset => compiled.builder.chunk::<JsonRow>(size),

@@ -47,7 +47,11 @@ pub(crate) fn merged(configured: &[JobEntry]) -> Vec<JobEntry> {
         .into_iter()
         .map(|job| {
             let dispatch = job.dispatch;
-            JobEntry { name: job.name, short_name: job.short_name.to_owned(), dispatch: Arc::new(move |payload, options| dispatch(payload, options)) }
+            JobEntry {
+                name: job.name,
+                short_name: job.short_name.to_owned(),
+                dispatch: Arc::new(move |payload, options| dispatch(payload, options)),
+            }
         })
         .collect();
     for job in configured {

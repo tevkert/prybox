@@ -79,7 +79,11 @@ impl Catalog {
 
     /// The books whose title contains `term`, which scripts get as records: `Catalog.matching("u")`.
     pub async fn matching(&self, term: String) -> laravel::Result<Vec<Book>> {
-        Book::query().filter(col("title").like(format!("%{term}%"))).order_by(Book::id.asc()).get().await
+        Book::query()
+            .filter(col("title").like(format!("%{term}%")))
+            .order_by(Book::id.asc())
+            .get()
+            .await
     }
 
     /// Titles containing `term`, at most `limit` of them.
@@ -108,13 +112,21 @@ impl Catalog {
 
     /// Other books by `book`'s author, which scripts pass by key or as a record.
     pub async fn same_author(&self, book: Book) -> laravel::Result<Vec<String>> {
-        let books = Book::query().filter(Book::user_id.eq(book.user_id) & Book::id.ne(book.id)).order_by(Book::id.asc()).get().await?;
+        let books = Book::query()
+            .filter(Book::user_id.eq(book.user_id) & Book::id.ne(book.id))
+            .order_by(Book::id.asc())
+            .get()
+            .await?;
         Ok(books.into_iter().map(|book| book.title).collect())
     }
 
     /// Fails with a plain string error.
     pub fn check(&self, title: String) -> Result<(), String> {
-        if title.is_empty() { Err("a title is required".to_owned()) } else { Ok(()) }
+        if title.is_empty() {
+            Err("a title is required".to_owned())
+        } else {
+            Ok(())
+        }
     }
 
     /// Returns something scripts can't show.

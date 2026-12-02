@@ -55,7 +55,10 @@ pub trait PryModel: Model + serde::Serialize {
     /// Fails for a scope the model doesn't have.
     fn __pry_builder_scope(name: &str, query: Builder<Self>) -> laravel::Result<Builder<Self>> {
         let _ = query;
-        Err(laravel::Error::msg(format!("`{}` has no builder scope `{name}`", Self::NAME)))
+        Err(laravel::Error::msg(format!(
+            "`{}` has no builder scope `{name}`",
+            Self::NAME
+        )))
     }
 
     /// The model's own methods scripts may call: on a record (`user.fullName()`), or on the
@@ -72,7 +75,12 @@ pub trait PryModel: Model + serde::Serialize {
         args: Vec<Json>,
     ) -> BoxFuture<'static, laravel::Result<(Json, Option<Json>)>> {
         let _ = (app, key, args);
-        Box::pin(async move { Err(laravel::Error::msg(format!("`{}` has no method `{method}` scripts can call", Self::NAME))) })
+        Box::pin(async move {
+            Err(laravel::Error::msg(format!(
+                "`{}` has no method `{method}` scripts can call",
+                Self::NAME
+            )))
+        })
     }
 
     /// Count the relation named `relation` with the query, as `with_count` does.
@@ -82,7 +90,10 @@ pub trait PryModel: Model + serde::Serialize {
     /// Fails for a relation the model doesn't have, or can't count.
     fn __pry_with_count(query: Builder<Self>, relation: &str) -> laravel::Result<Builder<Self>> {
         let _ = query;
-        Err(laravel::Error::msg(format!("`{}` can't count `{relation}`", Self::NAME)))
+        Err(laravel::Error::msg(format!(
+            "`{}` can't count `{relation}`",
+            Self::NAME
+        )))
     }
 
     /// Whether requests can sign in as this model, because it implements `Authenticatable`.
@@ -93,7 +104,12 @@ pub trait PryModel: Model + serde::Serialize {
     /// Send `request` as the record whose key is `key`.
     fn __pry_acting_as(request: laravel::testing::TestRequest, key: Json) -> Future<laravel::testing::TestRequest> {
         let _ = (request, key);
-        Box::pin(async { Err(laravel::Error::msg(format!("`{}` can't sign in: it doesn't implement `Authenticatable`", Self::NAME))) })
+        Box::pin(async {
+            Err(laravel::Error::msg(format!(
+                "`{}` can't sign in: it doesn't implement `Authenticatable`",
+                Self::NAME
+            )))
+        })
     }
 
     /// The relation named `name`, for `whereHas`.
@@ -114,7 +130,11 @@ pub trait PryModel: Model + serde::Serialize {
     fn __create(values: Map<String, Json>) -> BoxFuture<'static, laravel::Result<Self>>;
     /// Create rows with the model's factory: `count` of them (one when `None`), with `states`
     /// applied in order and `values` overriding the definition.
-    fn __factory(count: Option<usize>, states: Vec<String>, values: Map<String, Json>) -> BoxFuture<'static, laravel::Result<Vec<Self>>> {
+    fn __factory(
+        count: Option<usize>,
+        states: Vec<String>,
+        values: Map<String, Json>,
+    ) -> BoxFuture<'static, laravel::Result<Vec<Self>>> {
         let _ = (count, states, values);
         Box::pin(async {
             Err(laravel::Error::msg(format!(
@@ -220,7 +240,10 @@ pub struct ModelOps {
 
 impl std::fmt::Debug for ModelOps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ModelOps").field("name", &self.name).field("table", &self.table).finish_non_exhaustive()
+        f.debug_struct("ModelOps")
+            .field("name", &self.name)
+            .field("table", &self.table)
+            .finish_non_exhaustive()
     }
 }
 
@@ -234,7 +257,10 @@ inventory::collect!(ModelRegistration);
 
 /// Every registered model.
 pub(crate) fn registered() -> Vec<ModelOps> {
-    let mut models: Vec<ModelOps> = inventory::iter::<ModelRegistration>.into_iter().map(|model| (model.ops)()).collect();
+    let mut models: Vec<ModelOps> = inventory::iter::<ModelRegistration>
+        .into_iter()
+        .map(|model| (model.ops)())
+        .collect();
     models.sort_by_key(|model| model.name);
     models.dedup_by_key(|model| model.name);
     models
@@ -316,7 +342,6 @@ fn counted<M: PryModel>(mut query: Builder<M>, counts: &[String]) -> laravel::Re
     Ok(query)
 }
 
-
 fn known_relation<M: PryModel>(relation: &str) -> laravel::Result<()> {
     if M::RELATIONS.contains(&relation) {
         return Ok(());
@@ -324,7 +349,11 @@ fn known_relation<M: PryModel>(relation: &str) -> laravel::Result<()> {
     Err(laravel::Error::msg(format!(
         "`{}` has no relation `{relation}`. Its relations: {}",
         M::NAME,
-        if M::RELATIONS.is_empty() { "none".to_owned() } else { M::RELATIONS.join(", ") }
+        if M::RELATIONS.is_empty() {
+            "none".to_owned()
+        } else {
+            M::RELATIONS.join(", ")
+        }
     )))
 }
 
@@ -421,7 +450,12 @@ pub mod support {
     /// # Errors
     ///
     /// Fails like [`find`].
-    pub async fn model_argument<M: PryModel>(args: &[Json], index: usize, function: &str, param: &str) -> laravel::Result<M> {
+    pub async fn model_argument<M: PryModel>(
+        args: &[Json],
+        index: usize,
+        function: &str,
+        param: &str,
+    ) -> laravel::Result<M> {
         find(args.get(index).cloned().unwrap_or(Json::Null), function, param).await
     }
 
@@ -498,8 +532,11 @@ pub mod support {
 
     pub trait ActAsUser {
         fn authenticatable(&self) -> bool;
-        fn acting_as(&self, request: laravel::testing::TestRequest, key: Json)
-        -> BoxFuture<'static, laravel::Result<laravel::testing::TestRequest>>;
+        fn acting_as(
+            &self,
+            request: laravel::testing::TestRequest,
+            key: Json,
+        ) -> BoxFuture<'static, laravel::Result<laravel::testing::TestRequest>>;
     }
 
     impl<M: PryModel + laravel::auth::Authenticatable> ActAsUser for ActAs<M> {
@@ -521,8 +558,11 @@ pub mod support {
 
     pub trait ActAsFallback {
         fn authenticatable(&self) -> bool;
-        fn acting_as(&self, request: laravel::testing::TestRequest, key: Json)
-        -> BoxFuture<'static, laravel::Result<laravel::testing::TestRequest>>;
+        fn acting_as(
+            &self,
+            request: laravel::testing::TestRequest,
+            key: Json,
+        ) -> BoxFuture<'static, laravel::Result<laravel::testing::TestRequest>>;
     }
 
     impl<M: PryModel> ActAsFallback for &ActAs<M> {
@@ -537,7 +577,10 @@ pub mod support {
         ) -> BoxFuture<'static, laravel::Result<laravel::testing::TestRequest>> {
             let _ = (request, key);
             Box::pin(async {
-                Err(laravel::Error::msg(format!("`{}` can't sign in: it doesn't implement `Authenticatable`", M::NAME)))
+                Err(laravel::Error::msg(format!(
+                    "`{}` can't sign in: it doesn't implement `Authenticatable`",
+                    M::NAME
+                )))
             })
         }
     }
@@ -611,7 +654,9 @@ pub mod support {
     /// The error for an `#[embed]` field, which scripts set column by column through the table.
     #[must_use]
     pub fn embedded(model: &str, field: &str) -> laravel::Error {
-        laravel::Error::msg(format!("`{model}.{field}` is an embedded value, which prybox can't build from a script"))
+        laravel::Error::msg(format!(
+            "`{model}.{field}` is an embedded value, which prybox can't build from a script"
+        ))
     }
 
     impl<T> Default for Parse<T> {
@@ -732,14 +777,23 @@ pub mod support {
     /// The error for a column the model doesn't have.
     #[must_use]
     pub fn unknown_column(model: &str, column: &str, columns: &[&str]) -> laravel::Error {
-        laravel::Error::msg(format!("`{model}` has no column `{column}`. Its columns: {}", columns.join(", ")))
+        laravel::Error::msg(format!(
+            "`{model}` has no column `{column}`. Its columns: {}",
+            columns.join(", ")
+        ))
     }
 
     /// The error for a factory state the model's factory doesn't have.
     #[must_use]
     pub fn unknown_state(model: &str, state: &str, states: &[&str]) -> laravel::Error {
-        let known = if states.is_empty() { "none".to_owned() } else { states.join(", ") };
-        laravel::Error::msg(format!("`{model}`'s factory has no state `{state}`. Its states: {known}"))
+        let known = if states.is_empty() {
+            "none".to_owned()
+        } else {
+            states.join(", ")
+        };
+        laravel::Error::msg(format!(
+            "`{model}`'s factory has no state `{state}`. Its states: {known}"
+        ))
     }
 
     /// The error for a relation the model doesn't have.

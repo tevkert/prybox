@@ -8,11 +8,19 @@ pub fn create() -> Application {
     configure().create()
 }
 
-/// The test application's configuration.
+/// The test application's configuration. The tests run on SQLite unless the environment names
+/// another database, as CI does with `DB_CONNECTION` and `DATABASE_URL`.
 pub fn configure() -> ApplicationBuilder {
+    let mut database = Vec::new();
+    if std::env::var_os("DB_CONNECTION").is_none() {
+        database.push(("DB_CONNECTION", "sqlite"));
+        database.push(("DATABASE_URL", "sqlite://storage/app/database.sqlite?mode=rwc"));
+    }
     crate::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(database)
         .with_envs([
+            ("APP_NAME", "prybox demo"),
             ("APP_ENV", "testing"),
             ("APP_DEBUG", "true"),
             ("BCRYPT_ROUNDS", "4"),

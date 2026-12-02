@@ -36,13 +36,18 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
                     tables::prepare(state, &spec, Some(&ops)).await;
                     let compiled = tables::compile(state, spec, Some(&ops))?;
                     if compiled.selected || compiled.reshaped {
-                        return Err(HostError::new("a model query pages through whole models, so it can't select columns"));
+                        return Err(HostError::new(
+                            "a model query pages through whole models, so it can't select columns",
+                        ));
                     }
                     (ops.pages)(compiled.plan, loads, paging, size)
                 }
                 None => {
                     let spec: Spec = serde_json::from_value(spec_json)?;
-                    state.prepare_connection(spec.connection.as_deref()).await.map_err(laravel_error)?;
+                    state
+                        .prepare_connection(spec.connection.as_deref())
+                        .await
+                        .map_err(laravel_error)?;
                     tables::prepare(state, &spec, None).await;
                     tables::pages(tables::compile(state, spec, None)?, paging, size)
                 }
@@ -53,9 +58,17 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         }
         "query.next" => {
             let id: u64 = args.get(0)?;
-            let mut pages =
-                state.cursors.lock().await.remove(&id).ok_or_else(|| HostError::new("this query's pages are closed"))?;
-            match state.in_transaction(async { pages.next().await.transpose() }).await.map_err(laravel_error)? {
+            let mut pages = state
+                .cursors
+                .lock()
+                .await
+                .remove(&id)
+                .ok_or_else(|| HostError::new("this query's pages are closed"))?;
+            match state
+                .in_transaction(async { pages.next().await.transpose() })
+                .await
+                .map_err(laravel_error)?
+            {
                 Some(rows) => {
                     state.cursors.lock().await.insert(id, pages);
                     Ok(Json::Array(rows))

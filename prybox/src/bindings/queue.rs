@@ -14,7 +14,11 @@ use crate::session::State;
 pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, HostError> {
     if name == "queue.jobs" {
         return Ok(Json::Array(
-            state.jobs.iter().map(|job| json!({ "name": job.name, "type": job.short_name })).collect(),
+            state
+                .jobs
+                .iter()
+                .map(|job| json!({ "name": job.name, "type": job.short_name }))
+                .collect(),
         ));
     }
 
@@ -33,14 +37,28 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         "queue.dispatch" => {
             // Inside a transaction, the queue holds the job until the commit, so a dry run's
             // rollback discards it...
-            guard::check(state.mode(), Effect::QueuePush, &format!("queue.dispatch(\"{job_name}\")"))?;
+            guard::check(
+                state.mode(),
+                Effect::QueuePush,
+                &format!("queue.dispatch(\"{job_name}\")"),
+            )?;
             let options: DispatchOptions = args.get_or(2, DispatchOptions::default())?;
-            state.in_transaction(dispatch(payload, Some(options))).await.map_err(laravel_error)
+            state
+                .in_transaction(dispatch(payload, Some(options)))
+                .await
+                .map_err(laravel_error)
         }
         "queue.dispatchSync" => {
             // A synchronous job may do anything, so only normal mode runs it...
-            guard::check(state.mode(), Effect::External, &format!("queue.dispatchSync(\"{job_name}\")"))?;
-            state.in_transaction(dispatch(payload, None)).await.map_err(laravel_error)
+            guard::check(
+                state.mode(),
+                Effect::External,
+                &format!("queue.dispatchSync(\"{job_name}\")"),
+            )?;
+            state
+                .in_transaction(dispatch(payload, None))
+                .await
+                .map_err(laravel_error)
         }
         other => Err(HostError::new(format!("unknown prybox function `{other}`"))),
     }
@@ -76,7 +94,9 @@ pub(crate) async fn send<J: Job>(job: J, options: Option<DispatchOptions>) -> la
                 pending = pending.delay(SignedDuration::from_secs(i64::try_from(seconds).unwrap_or(i64::MAX)));
             }
             let id = pending.await?;
-            Ok(json!({ "job": J::NAME, "id": id.to_string(), "queue": options.queue, "connection": options.connection }))
+            Ok(
+                json!({ "job": J::NAME, "id": id.to_string(), "queue": options.queue, "connection": options.connection }),
+            )
         }
     }
 }

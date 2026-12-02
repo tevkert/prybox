@@ -30,7 +30,10 @@ pub fn row_to_json(row: &AnyRow) -> laravel::Result<Json> {
 ///
 /// Fails when a column can't be read.
 pub fn rows_to_json(rows: &[AnyRow]) -> laravel::Result<Json> {
-    rows.iter().map(row_to_json).collect::<laravel::Result<Vec<_>>>().map(Json::Array)
+    rows.iter()
+        .map(row_to_json)
+        .collect::<laravel::Result<Vec<_>>>()
+        .map(Json::Array)
 }
 
 /// The value's type as the driver reports it, upper-cased, and the column's declared type.
@@ -85,15 +88,21 @@ pub(crate) fn column_to_json(row: &AnyRow, index: usize) -> laravel::Result<Json
     } else if matches!(kind, "FLOAT4" | "FLOAT") {
         // A single-precision float prints as its shortest single-precision digits, not the
         // double's `1.100000023841858`...
-        row.try_get::<f32>(index).ok().map(|value| value.to_string().parse::<f64>().map_or(Json::Null, float))
+        row.try_get::<f32>(index)
+            .ok()
+            .map(|value| value.to_string().parse::<f64>().map_or(Json::Null, float))
     } else if matches!(kind, "REAL" | "FLOAT8" | "DOUBLE" | "DOUBLE PRECISION") {
         row.try_get::<f64>(index).ok().map(float)
     } else if kind.contains("NUMERIC") || kind.contains("DECIMAL") {
-        row.try_get::<Decimal>(index).ok().map(|decimal| decimal_json(&decimal.to_string()))
+        row.try_get::<Decimal>(index)
+            .ok()
+            .map(|decimal| decimal_json(&decimal.to_string()))
     } else if kind.starts_with("JSON") {
         row.try_get::<Json>(index).ok()
     } else if kind == "UUID" {
-        row.try_get::<Uuid>(index).ok().map(|uuid| Json::String(uuid.to_string()))
+        row.try_get::<Uuid>(index)
+            .ok()
+            .map(|uuid| Json::String(uuid.to_string()))
     } else if kind.contains("TIME") || kind.contains("DATE") {
         temporal(row, index)
     } else if kind.contains("BLOB") || kind.contains("BINARY") || kind == "BYTEA" {
@@ -125,7 +134,9 @@ pub(crate) fn is_integer(kind: &str) -> bool {
 /// way a model shows it (`2026-12-02T19:06:49.473504Z`); anything else as it is.
 pub(crate) fn instant(value: Json) -> Json {
     match &value {
-        Json::String(text) => text.parse::<Timestamp>().map_or(value, |instant| Json::String(instant.to_string())),
+        Json::String(text) => text
+            .parse::<Timestamp>()
+            .map_or(value, |instant| Json::String(instant.to_string())),
         _ => value,
     }
 }
@@ -138,8 +149,16 @@ pub(crate) fn float(value: f64) -> Json {
 /// Zeros that don't change the value, as in `1.5000`, don't count.
 fn decimal_json(text: &str) -> Json {
     let unsigned = text.trim_start_matches('-');
-    let significant = if unsigned.contains('.') { unsigned.trim_end_matches('0').trim_end_matches('.') } else { unsigned };
-    let digits = significant.chars().filter(char::is_ascii_digit).skip_while(|digit| *digit == '0').count();
+    let significant = if unsigned.contains('.') {
+        unsigned.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        unsigned
+    };
+    let digits = significant
+        .chars()
+        .filter(char::is_ascii_digit)
+        .skip_while(|digit| *digit == '0')
+        .count();
     match text.parse::<f64>() {
         Ok(value) if digits <= 15 => float(value),
         _ => Json::String(text.to_owned()),
@@ -260,10 +279,13 @@ pub fn bind_for_column(value: &Json, column_type: Option<&str>, driver: Driver) 
         Json::Bool(value) => Value::Boolean(Some(*value)),
         Json::Number(number) if kind.contains("BOOL") => Value::Boolean(Some(number.as_f64() != Some(0.0))),
         Json::Number(number) if is_decimal(kind) && driver == Driver::Postgres => {
-            Decimal::from_str(&number.to_string()).map_or_else(|_| number_value(number), |d| Value::Decimal(Some(Cow::Owned(d))))
+            Decimal::from_str(&number.to_string())
+                .map_or_else(|_| number_value(number), |d| Value::Decimal(Some(Cow::Owned(d))))
         }
         // PostgreSQL won't compare a text column to a number, which MySQL and SQLite convert...
-        Json::Number(number) if driver == Driver::Postgres && is_text(kind) => Value::Text(Some(Cow::Owned(number.to_string()))),
+        Json::Number(number) if driver == Driver::Postgres && is_text(kind) => {
+            Value::Text(Some(Cow::Owned(number.to_string())))
+        }
         Json::Number(number) => number_value(number),
         // An integer too large for JavaScript arrives as its digits...
         Json::String(text) if is_integer(kind) => text
@@ -334,7 +356,9 @@ fn parse_for_postgres(text: &str, kind: &str) -> Value<'static> {
     } else if kind.starts_with("JSON") {
         Some(serde_json::from_str::<Json>(text).map_or_else(|_| Value::json(text), |json| Value::json(json)))
     } else if is_decimal(kind) {
-        Decimal::from_str(text).ok().map(|decimal| Value::Decimal(Some(Cow::Owned(decimal))))
+        Decimal::from_str(text)
+            .ok()
+            .map(|decimal| Value::Decimal(Some(Cow::Owned(decimal))))
     } else if is_instant(kind) {
         parse_timestamp(text).map(|timestamp| Value::Timestamp(Some(timestamp)))
     } else if kind.contains("TIMESTAMP") {
@@ -364,7 +388,11 @@ fn parse_datetime(text: &str) -> Option<DateTime> {
     DateTime::from_str(text)
         .ok()
         .or_else(|| DateTime::from_str(&text.replacen(' ', "T", 1)).ok())
-        .or_else(|| Timestamp::from_str(text).ok().map(|ts| ts.to_zoned_datetime(laravel::time::tz::TimeZone::UTC).datetime()))
+        .or_else(|| {
+            Timestamp::from_str(text)
+                .ok()
+                .map(|ts| ts.to_zoned_datetime(laravel::time::tz::TimeZone::UTC).datetime())
+        })
 }
 
 #[cfg(test)]
@@ -381,39 +409,99 @@ mod tests {
 
     #[test]
     fn binds_typed_nulls() {
-        assert_eq!(bind_for_column(&Json::Null, Some("integer"), Driver::Sqlite), Value::BigInteger(None));
-        assert_eq!(bind_for_column(&Json::Null, Some("timestamptz"), Driver::Postgres), Value::Timestamp(None));
-        assert_eq!(bind_for_column(&Json::Null, Some("boolean"), Driver::Postgres), Value::Boolean(None));
+        assert_eq!(
+            bind_for_column(&Json::Null, Some("integer"), Driver::Sqlite),
+            Value::BigInteger(None)
+        );
+        assert_eq!(
+            bind_for_column(&Json::Null, Some("timestamptz"), Driver::Postgres),
+            Value::Timestamp(None)
+        );
+        assert_eq!(
+            bind_for_column(&Json::Null, Some("boolean"), Driver::Postgres),
+            Value::Boolean(None)
+        );
     }
 
     #[test]
     fn parses_strings_for_postgres_columns() {
         let id = "67e55044-10b1-426f-9247-bb680e5fe0c8";
-        assert!(matches!(bind_for_column(&Json::from(id), Some("uuid"), Driver::Postgres), Value::Uuid(Some(_))));
-        assert!(matches!(bind_for_column(&Json::from(id), Some("uuid"), Driver::Sqlite), Value::Text(Some(_))));
         assert!(matches!(
-            bind_for_column(&Json::from("2026-01-02 03:04:05"), Some("timestamptz"), Driver::Postgres),
+            bind_for_column(&Json::from(id), Some("uuid"), Driver::Postgres),
+            Value::Uuid(Some(_))
+        ));
+        assert!(matches!(
+            bind_for_column(&Json::from(id), Some("uuid"), Driver::Sqlite),
+            Value::Text(Some(_))
+        ));
+        assert!(matches!(
+            bind_for_column(
+                &Json::from("2026-01-02 03:04:05"),
+                Some("timestamptz"),
+                Driver::Postgres
+            ),
             Value::Timestamp(Some(_))
         ));
         assert!(matches!(
             bind_for_column(&Json::from("2026-01-02T03:04:05Z"), Some("timestamp"), Driver::Postgres),
             Value::DateTime(Some(_))
         ));
-        assert!(matches!(bind_for_column(&Json::from(1), Some("boolean"), Driver::Sqlite), Value::Boolean(Some(true))));
+        assert!(matches!(
+            bind_for_column(&Json::from(1), Some("boolean"), Driver::Sqlite),
+            Value::Boolean(Some(true))
+        ));
     }
 
     #[test]
     fn binds_by_column_kind() {
-        assert_eq!(bind_for_column(&Json::Null, Some("interval"), Driver::Postgres), Value::Text(None));
-        assert_eq!(bind_for_column(&Json::Null, Some("point"), Driver::Postgres), Value::Text(None));
-        assert_eq!(bind_for_column(&Json::Null, Some("time with time zone"), Driver::Postgres), Value::Time(None));
-        assert_eq!(bind_for_column(&Json::Null, Some("timestamp with time zone"), Driver::Postgres), Value::Timestamp(None));
-        assert_eq!(bind_for_column(&Json::from("18446744073709551615"), Some("bigint unsigned"), Driver::MySql), Value::UnsignedInteger(Some(u64::MAX)));
-        assert_eq!(bind_for_column(&Json::from(123), Some("character varying"), Driver::Postgres), Value::Text(Some(Cow::Owned("123".into()))));
-        assert_eq!(bind_for_column(&Json::from(123), Some("varchar"), Driver::Sqlite), Value::BigInteger(Some(123)));
-        assert!(matches!(bind_for_column(&Json::from("2026-12-02 10:00:00"), Some(crate::schema::SQLITE_INSTANTS), Driver::Sqlite), Value::Timestamp(Some(_))));
-        assert!(matches!(bind_for_column(&Json::from("2026-12-02 10:00:00"), Some("datetime"), Driver::Sqlite), Value::Text(Some(_))));
-        assert!(matches!(bind_for_column(&Json::from("2026-12-02T10:00:00Z"), Some("datetime"), Driver::Sqlite), Value::Timestamp(Some(_))));
+        assert_eq!(
+            bind_for_column(&Json::Null, Some("interval"), Driver::Postgres),
+            Value::Text(None)
+        );
+        assert_eq!(
+            bind_for_column(&Json::Null, Some("point"), Driver::Postgres),
+            Value::Text(None)
+        );
+        assert_eq!(
+            bind_for_column(&Json::Null, Some("time with time zone"), Driver::Postgres),
+            Value::Time(None)
+        );
+        assert_eq!(
+            bind_for_column(&Json::Null, Some("timestamp with time zone"), Driver::Postgres),
+            Value::Timestamp(None)
+        );
+        assert_eq!(
+            bind_for_column(
+                &Json::from("18446744073709551615"),
+                Some("bigint unsigned"),
+                Driver::MySql
+            ),
+            Value::UnsignedInteger(Some(u64::MAX))
+        );
+        assert_eq!(
+            bind_for_column(&Json::from(123), Some("character varying"), Driver::Postgres),
+            Value::Text(Some(Cow::Owned("123".into())))
+        );
+        assert_eq!(
+            bind_for_column(&Json::from(123), Some("varchar"), Driver::Sqlite),
+            Value::BigInteger(Some(123))
+        );
+        assert!(matches!(
+            bind_for_column(
+                &Json::from("2026-12-02 10:00:00"),
+                Some(crate::schema::SQLITE_INSTANTS),
+                Driver::Sqlite
+            ),
+            Value::Timestamp(Some(_))
+        ));
+        assert!(matches!(
+            bind_for_column(&Json::from("2026-12-02 10:00:00"), Some("datetime"), Driver::Sqlite),
+            Value::Text(Some(_))
+        ));
+        assert!(matches!(
+            bind_for_column(&Json::from("2026-12-02T10:00:00Z"), Some("datetime"), Driver::Sqlite),
+            Value::Timestamp(Some(_))
+        ));
     }
 
     #[test]
@@ -423,7 +511,9 @@ mod tests {
         assert_eq!(decimal_json("-0.000125"), Json::from(-0.000125));
         assert_eq!(decimal_json("100"), Json::from(100.0));
         assert_eq!(decimal_json("12.50"), Json::from(12.5));
-        assert_eq!(decimal_json("12345678901234567890.1"), Json::from("12345678901234567890.1"));
+        assert_eq!(
+            decimal_json("12345678901234567890.1"),
+            Json::from("12345678901234567890.1")
+        );
     }
 }
-

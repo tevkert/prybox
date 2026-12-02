@@ -41,18 +41,27 @@ impl Effects {
     /// Whether nothing was recorded.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.mail.is_empty() && self.notifications.is_empty() && self.sms.is_empty() && self.broadcasts.is_empty() && self.http.is_empty()
+        self.mail.is_empty()
+            && self.notifications.is_empty()
+            && self.sms.is_empty()
+            && self.broadcasts.is_empty()
+            && self.http.is_empty()
     }
 
     /// One line for each effect, for people.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
-        let tagged = |tag: &str, items: &[String]| items.iter().map(|item| format!("{tag}: {item}")).collect::<Vec<_>>();
+        let tagged =
+            |tag: &str, items: &[String]| items.iter().map(|item| format!("{tag}: {item}")).collect::<Vec<_>>();
         let mut lines = tagged("mail", &self.mail);
         lines.extend(tagged("notification", &self.notifications));
         lines.extend(tagged("sms", &self.sms));
         lines.extend(tagged("broadcast", &self.broadcasts));
-        lines.extend(self.http.iter().map(|request| format!("http: {} {}", request.method, request.url)));
+        lines.extend(
+            self.http
+                .iter()
+                .map(|request| format!("http: {} {}", request.method, request.url)),
+        );
         lines
     }
 }
@@ -93,7 +102,10 @@ impl Recorder {
                 .http
                 .sent()
                 .iter()
-                .map(|request| HttpRequest { method: request.method().to_string(), url: request.url().to_string() })
+                .map(|request| HttpRequest {
+                    method: request.method().to_string(),
+                    url: request.url().to_string(),
+                })
                 .collect(),
         }
     }
@@ -143,8 +155,16 @@ mod tests {
         struct Fake {
             recorded: Vec<String>,
         }
-        let fake = Fake { recorded: vec!["Welcome sent via `smtp` to [a@b.c]: \"Hi\\there\"\n\u{7}".into(), "Second".into()] };
+        let fake = Fake {
+            recorded: vec![
+                "Welcome sent via `smtp` to [a@b.c]: \"Hi\\there\"\n\u{7}".into(),
+                "Second".into(),
+            ],
+        };
         assert_eq!(listed(&format!("{fake:#?}")), fake.recorded);
-        assert_eq!(listed(&format!("{:#?}", Fake { recorded: Vec::new() })), Vec::<String>::new());
+        assert_eq!(
+            listed(&format!("{:#?}", Fake { recorded: Vec::new() })),
+            Vec::<String>::new()
+        );
     }
 }

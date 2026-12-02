@@ -15,7 +15,9 @@ use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::{format_ident, quote};
 use syn::ext::IdentExt as _;
 use syn::spanned::Spanned as _;
-use syn::{Attribute, Fields, FnArg, GenericArgument, Ident, Item, ItemFn, LitStr, Pat, PathArguments, ReturnType, Type};
+use syn::{
+    Attribute, Fields, FnArg, GenericArgument, Ident, Item, ItemFn, LitStr, Pat, PathArguments, ReturnType, Type,
+};
 
 // =================================================================================================
 // Models: the glue `discover!()` generates for each `#[model]`
@@ -94,7 +96,13 @@ fn generate_models(scan: &Scan) -> TokenStream2 {
     let mut output = TokenStream2::new();
 
     for model in &scan.models {
-        let Model { path, name, cfgs, columns, relations } = model;
+        let Model {
+            path,
+            name,
+            cfgs,
+            columns,
+            relations,
+        } = model;
         let (factories, states, scopes) = (&scan.factories, &scan.states, &scan.scopes);
         let methods = match model_methods(&scan, model, &model_names) {
             Ok(methods) => methods,
@@ -106,11 +114,21 @@ fn generate_models(scan: &Scan) -> TokenStream2 {
                 ModelMethods::default()
             }
         };
-        let ModelMethods { infos: method_infos, arms: method_arms } = methods;
-        let key = columns.iter().find(|column| column.is_key).or_else(|| columns.iter().find(|column| column.ident == "id"));
+        let ModelMethods {
+            infos: method_infos,
+            arms: method_arms,
+        } = methods;
+        let key = columns
+            .iter()
+            .find(|column| column.is_key)
+            .or_else(|| columns.iter().find(|column| column.ident == "id"));
         let record_key = key.map_or_else(|| "id".to_owned(), |column| column.record_name.clone());
         let key = key.map_or_else(|| "id".to_owned(), |column| column.name.clone());
-        let secret_columns: Vec<&str> = columns.iter().filter(|column| column.secret.is_some()).map(|column| column.name.as_str()).collect();
+        let secret_columns: Vec<&str> = columns
+            .iter()
+            .filter(|column| column.secret.is_some())
+            .map(|column| column.name.as_str())
+            .collect();
         let column_names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
         let relation_names: Vec<&str> = relations.iter().map(|(_, name, _)| name.as_str()).collect();
 
@@ -163,12 +181,22 @@ fn generate_models(scan: &Scan) -> TokenStream2 {
         let with_count_arms = relations.iter().map(|(ident, name, cfgs)| {
             quote! { #(#cfgs)* #name => (&#p::Count::<Self, _>::new(<Self>::#ident)).with_count(query), }
         });
-        let condition_scopes: Vec<&str> =
-            scopes.iter().filter(|(owner, _, builder)| owner == name && !builder).map(|(_, scope, _)| scope.as_str()).collect();
-        let builder_scopes: Vec<&str> =
-            scopes.iter().filter(|(owner, _, builder)| owner == name && *builder).map(|(_, scope, _)| scope.as_str()).collect();
-        let condition_idents = condition_scopes.iter().map(|scope| Ident::new_raw(scope, Span::call_site()));
-        let builder_idents = builder_scopes.iter().map(|scope| Ident::new_raw(scope, Span::call_site()));
+        let condition_scopes: Vec<&str> = scopes
+            .iter()
+            .filter(|(owner, _, builder)| owner == name && !builder)
+            .map(|(_, scope, _)| scope.as_str())
+            .collect();
+        let builder_scopes: Vec<&str> = scopes
+            .iter()
+            .filter(|(owner, _, builder)| owner == name && *builder)
+            .map(|(_, scope, _)| scope.as_str())
+            .collect();
+        let condition_idents = condition_scopes
+            .iter()
+            .map(|scope| Ident::new_raw(scope, Span::call_site()));
+        let builder_idents = builder_scopes
+            .iter()
+            .map(|scope| Ident::new_raw(scope, Span::call_site()));
 
         output.extend(quote! {
             #(#cfgs)*
@@ -339,7 +367,17 @@ struct ModelMethods {
 }
 
 /// The names a record method can't take: the record's own methods, and its fields.
-const RECORD_NAMES: &[&str] = &["update", "delete", "refresh", "load", "notify", "toJSON", "toString", "valueOf", "constructor"];
+const RECORD_NAMES: &[&str] = &[
+    "update",
+    "delete",
+    "refresh",
+    "load",
+    "notify",
+    "toJSON",
+    "toString",
+    "valueOf",
+    "constructor",
+];
 
 /// The methods in a model's inherent `impl` blocks that scripts may call: each `pub fn` taking
 /// `&self` or `&mut self` as a record method, and associated functions marked
@@ -366,7 +404,11 @@ fn model_methods(scan: &Scan, model: &Model, models: &[String]) -> syn::Result<M
             continue;
         }
         let refuse = |spanned: &dyn quote::ToTokens, message: &str| -> syn::Result<()> {
-            if marked { Err(syn::Error::new_spanned(spanned, message)) } else { Ok(()) }
+            if marked {
+                Err(syn::Error::new_spanned(spanned, message))
+            } else {
+                Ok(())
+            }
         };
         let mut fail = |error: syn::Error| match &mut errors {
             Some(errors) => errors.combine(error),
@@ -389,7 +431,10 @@ fn model_methods(scan: &Scan, model: &Model, models: &[String]) -> syn::Result<M
                 return Ok(false);
             }
             if !reaches(&method.vis, *depth) {
-                refuse(&method.vis, "scripts reach only methods the crate root can call; make it `pub`")?;
+                refuse(
+                    &method.vis,
+                    "scripts reach only methods the crate root can call; make it `pub`",
+                )?;
                 return Ok(false);
             }
             if !signature.generics.params.is_empty() {
@@ -397,7 +442,10 @@ fn model_methods(scan: &Scan, model: &Model, models: &[String]) -> syn::Result<M
                 return Ok(false);
             }
             if let Some(unsafety) = &signature.unsafety {
-                refuse(unsafety, "`#[prybox::expose]` can't call an `unsafe fn`: its caller has to uphold what it requires")?;
+                refuse(
+                    unsafety,
+                    "`#[prybox::expose]` can't call an `unsafe fn`: its caller has to uphold what it requires",
+                )?;
                 return Ok(false);
             }
             if matches!(&signature.output, ReturnType::Type(_, ty) if matches!(&**ty, Type::ImplTrait(_))) {
@@ -425,7 +473,10 @@ fn model_methods(scan: &Scan, model: &Model, models: &[String]) -> syn::Result<M
                 || model.columns.iter().any(|column| column.name == method_name)
                 || model.relations.iter().any(|(_, relation, _)| relation == &method_name));
         if taken {
-            if let Err(error) = refuse(ident, &format!("records already have `{method_name}`; rename it with `name = \"..\"`")) {
+            if let Err(error) = refuse(
+                ident,
+                &format!("records already have `{method_name}`; rename it with `name = \"..\"`"),
+            ) {
                 fail(error);
             }
             continue;
@@ -441,12 +492,24 @@ fn model_methods(scan: &Scan, model: &Model, models: &[String]) -> syn::Result<M
             continue;
         };
         let tie = discovered.tie(&quote!(<Self>::#ident), signature);
-        let DiscoveredParams { mut bindings, call_arguments, params, .. } = discovered;
+        let DiscoveredParams {
+            mut bindings,
+            call_arguments,
+            params,
+            ..
+        } = discovered;
         bindings.insert(0, tie);
 
         let invoke = if on_record {
-            let binding = if mutable { quote!(let mut __model) } else { quote!(let __model) };
-            bindings.insert(0, quote!(#binding: Self = #p::find::<Self>(key, #script_name, "the record").await?;));
+            let binding = if mutable {
+                quote!(let mut __model)
+            } else {
+                quote!(let __model)
+            };
+            bindings.insert(
+                0,
+                quote!(#binding: Self = #p::find::<Self>(key, #script_name, "the record").await?;),
+            );
             quote!(__model.#ident(#(#call_arguments),*))
         } else {
             quote!(<Self>::#ident(#(#call_arguments),*))
@@ -481,7 +544,14 @@ fn model_methods(scan: &Scan, model: &Model, models: &[String]) -> syn::Result<M
 /// The value's type is inferred from the model's typed column constant (`Self::title`), never
 /// written out, because the field's type is only in scope in the model's own file.
 fn setter_arm(column: &Column, builder: &TokenStream2, p: &TokenStream2) -> TokenStream2 {
-    let Column { ident, name, cfgs, secret, embedded, .. } = column;
+    let Column {
+        ident,
+        name,
+        cfgs,
+        secret,
+        embedded,
+        ..
+    } = column;
     let parse = |parser: TokenStream2| quote!((&#parser).parse(<Self as #p::PryModel>::NAME, #name, value)?);
 
     let set = if *embedded {
@@ -494,7 +564,11 @@ fn setter_arm(column: &Column, builder: &TokenStream2, p: &TokenStream2) -> Toke
             }
             // A secret column takes the plain value, which the model hashes or encrypts...
             Some(Secret { kind, optional: false }) => {
-                let parser = if kind == "Encrypted" { quote!(#p::encrypted(&<Self>::#ident)) } else { quote!(#p::secret_text(&<Self>::#ident)) };
+                let parser = if kind == "Encrypted" {
+                    quote!(#p::encrypted(&<Self>::#ident))
+                } else {
+                    quote!(#p::secret_text(&<Self>::#ident))
+                };
                 let value = parse(parser);
                 quote!(#builder.#ident(#value))
             }
@@ -525,7 +599,11 @@ fn manifest_dir() -> PathBuf {
 /// The file the macro is written in, or the first of `defaults` that exists.
 fn invoking_file(defaults: &[&str], macro_name: &str) -> syn::Result<PathBuf> {
     if let Some(file) = proc_macro::Span::call_site().local_file() {
-        let file = if file.is_relative() { std::env::current_dir().unwrap_or_default().join(file) } else { file };
+        let file = if file.is_relative() {
+            std::env::current_dir().unwrap_or_default().join(file)
+        } else {
+            file
+        };
         if file.exists() {
             return Ok(file);
         }
@@ -539,7 +617,10 @@ fn invoking_file(defaults: &[&str], macro_name: &str) -> syn::Result<PathBuf> {
     }
     Err(syn::Error::new(
         Span::call_site(),
-        format!("can't tell which file `prybox::{macro_name}!()` is in; pass its path, as in `prybox::{macro_name}!(\"{}\")`", defaults[0]),
+        format!(
+            "can't tell which file `prybox::{macro_name}!()` is in; pass its path, as in `prybox::{macro_name}!(\"{}\")`",
+            defaults[0]
+        ),
     ))
 }
 
@@ -553,15 +634,16 @@ fn module_directory(file: &Path) -> PathBuf {
     }
 }
 
-
-
-
 /// Whether a method is marked `#[prybox::expose(skip)]`.
 fn is_skipped(method: &syn::ImplItemFn) -> bool {
-    method.attrs.iter().filter(|attr| is_expose_attribute(attr)).any(|attr| match &attr.meta {
-        syn::Meta::List(list) => parse_expose_args(list.tokens.clone(), true).is_ok_and(|args| args.skip),
-        _ => false,
-    })
+    method
+        .attrs
+        .iter()
+        .filter(|attr| is_expose_attribute(attr))
+        .any(|attr| match &attr.meta {
+            syn::Meta::List(list) => parse_expose_args(list.tokens.clone(), true).is_ok_and(|args| args.skip),
+            _ => false,
+        })
 }
 
 /// Whether a method is a factory state a script may chain: visible outside its module, taking
@@ -595,14 +677,20 @@ fn scope_kind(method: &syn::ImplItemFn, owner: &str) -> Option<bool> {
         return None;
     }
     let returns = |name: &str| match &signature.output {
-        ReturnType::Type(_, ty) => matches!(&**ty, Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == name)),
+        ReturnType::Type(_, ty) => {
+            matches!(&**ty, Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == name))
+        }
         ReturnType::Default => false,
     };
     // `Builder<Self>`, or `Builder<Model>` for this model, not another's...
     let own_builder = |ty: &Type| {
         let Type::Path(path) = ty else { return false };
-        let Some(segment) = path.path.segments.last() else { return false };
-        let PathArguments::AngleBracketed(arguments) = &segment.arguments else { return false };
+        let Some(segment) = path.path.segments.last() else {
+            return false;
+        };
+        let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+            return false;
+        };
         segment.ident == "Builder"
             && matches!(arguments.args.first(), Some(GenericArgument::Type(Type::Path(inner)))
                 if inner.path.is_ident("Self") || inner.path.is_ident(owner))
@@ -610,7 +698,9 @@ fn scope_kind(method: &syn::ImplItemFn, owner: &str) -> Option<bool> {
     match signature.inputs.iter().collect::<Vec<_>>().as_slice() {
         [] if returns("Condition") => Some(false),
         [FnArg::Typed(argument)] if returns("Builder") => {
-            let ReturnType::Type(_, output) = &signature.output else { return None };
+            let ReturnType::Type(_, output) = &signature.output else {
+                return None;
+            };
             (own_builder(&argument.ty) && own_builder(output)).then_some(true)
         }
         _ => None,
@@ -622,18 +712,29 @@ fn module_file(attrs: &[Attribute], directory: &Path, ident: &Ident) -> Option<P
     for attr in attrs {
         if attr.path().is_ident("path") {
             if let syn::Meta::NameValue(meta) = &attr.meta {
-                if let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(path), .. }) = &meta.value {
+                if let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(path),
+                    ..
+                }) = &meta.value
+                {
                     return Some(directory.join(path.value()));
                 }
             }
         }
     }
     let name = ident.unraw().to_string();
-    [directory.join(format!("{name}.rs")), directory.join(&name).join("mod.rs")].into_iter().find(|path| path.exists())
+    [
+        directory.join(format!("{name}.rs")),
+        directory.join(&name).join("mod.rs"),
+    ]
+    .into_iter()
+    .find(|path| path.exists())
 }
 
 fn parse_model(item: &syn::ItemStruct, module: &[Ident], cfgs: Vec<Attribute>) -> Option<Model> {
-    let Fields::Named(fields) = &item.fields else { return None };
+    let Fields::Named(fields) = &item.fields else {
+        return None;
+    };
     if !item.generics.params.is_empty() {
         return None;
     }
@@ -644,7 +745,11 @@ fn parse_model(item: &syn::ItemStruct, module: &[Ident], cfgs: Vec<Attribute>) -
     for field in &fields.named {
         let ident = field.ident.clone()?;
         let field_cfgs = cfg_attributes(&field.attrs);
-        if let Some(_relation) = field.attrs.iter().find(|attr| RELATION_ATTRIBUTES.iter().any(|name| last_segment_is(attr, name))) {
+        if let Some(_relation) = field
+            .attrs
+            .iter()
+            .find(|attr| RELATION_ATTRIBUTES.iter().any(|name| last_segment_is(attr, name)))
+        {
             // Laravel gives a relation's accessor its field's visibility, so the glue at the crate
             // root reaches only those visible there. A column's setters and constant have the
             // struct's, so every column counts, private ones too, which keeps a private secret
@@ -665,30 +770,51 @@ fn parse_model(item: &syn::ItemStruct, module: &[Ident], cfgs: Vec<Attribute>) -
         let embedded = field.attrs.iter().any(|attr| attr.path().is_ident("embed"));
         let record_name = serde_value(&field.attrs, "rename")
             .unwrap_or_else(|| rename_case(&ident.unraw().to_string(), rename_all.as_deref()));
-        columns.push(Column { secret: secret(&field.ty), ident, name, record_name, is_key, embedded, cfgs: field_cfgs });
+        columns.push(Column {
+            secret: secret(&field.ty),
+            ident,
+            name,
+            record_name,
+            is_key,
+            embedded,
+            cfgs: field_cfgs,
+        });
     }
 
     let ident = &item.ident;
-    let path = if module.is_empty() { quote!(self::#ident) } else { quote!(self::#(#module)::*::#ident) };
-    Some(Model { path, name: ident.unraw().to_string(), cfgs, columns, relations })
+    let path = if module.is_empty() {
+        quote!(self::#ident)
+    } else {
+        quote!(self::#(#module)::*::#ident)
+    };
+    Some(Model {
+        path,
+        name: ident.unraw().to_string(),
+        cfgs,
+        columns,
+        relations,
+    })
 }
 
 /// The string a `#[serde(key = "..")]` attribute gives, such as `rename` or `rename_all`.
 fn serde_value(attrs: &[Attribute], key: &str) -> Option<String> {
-    attrs.iter().filter(|attr| attr.path().is_ident("serde")).find_map(|attr| {
-        let mut found = None;
-        let _ = attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident(key) {
-                if let Ok(value) = meta.value().and_then(|value| value.parse::<LitStr>()) {
-                    found = Some(value.value());
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("serde"))
+        .find_map(|attr| {
+            let mut found = None;
+            let _ = attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident(key) {
+                    if let Ok(value) = meta.value().and_then(|value| value.parse::<LitStr>()) {
+                        found = Some(value.value());
+                    }
+                } else if meta.input.peek(syn::Token![=]) {
+                    let _ = meta.value().and_then(|value| value.parse::<syn::Expr>());
                 }
-            } else if meta.input.peek(syn::Token![=]) {
-                let _ = meta.value().and_then(|value| value.parse::<syn::Expr>());
-            }
-            Ok(())
-        });
-        found
-    })
+                Ok(())
+            });
+            found
+        })
 }
 
 /// A snake_case field name as serde's `rename_all` spells it.
@@ -696,10 +822,17 @@ fn rename_case(field: &str, rule: Option<&str>) -> String {
     let words: Vec<&str> = field.split('_').filter(|word| !word.is_empty()).collect();
     let capital = |word: &str| {
         let mut chars = word.chars();
-        chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+        chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+            .unwrap_or_default()
     };
     match rule {
-        Some("camelCase") => words.iter().enumerate().map(|(at, word)| if at == 0 { (*word).to_owned() } else { capital(word) }).collect(),
+        Some("camelCase") => words
+            .iter()
+            .enumerate()
+            .map(|(at, word)| if at == 0 { (*word).to_owned() } else { capital(word) })
+            .collect(),
         Some("PascalCase") => words.iter().map(|word| capital(word)).collect(),
         Some("lowercase") => field.to_lowercase(),
         Some("UPPERCASE") => field.to_uppercase(),
@@ -719,7 +852,9 @@ fn secret(ty: &Type) -> Option<Secret> {
     };
     let Type::Path(path) = inner else { return None };
     let last = path.path.segments.last()?.ident.to_string();
-    ["PasswordHash", "RememberToken", "Encrypted"].contains(&last.as_str()).then(|| Secret { kind: last, optional })
+    ["PasswordHash", "RememberToken", "Encrypted"]
+        .contains(&last.as_str())
+        .then(|| Secret { kind: last, optional })
 }
 
 fn option_inner(ty: &Type) -> Option<&Type> {
@@ -728,7 +863,9 @@ fn option_inner(ty: &Type) -> Option<&Type> {
     if segment.ident != "Option" {
         return None;
     }
-    let PathArguments::AngleBracketed(arguments) = &segment.arguments else { return None };
+    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return None;
+    };
     match arguments.args.first()? {
         GenericArgument::Type(ty) => Some(ty),
         _ => None,
@@ -741,11 +878,17 @@ fn last_segment_is(attr: &Attribute, name: &str) -> bool {
 
 /// `cfg` attributes as text, to compare two items' conditions.
 fn cfg_key(cfgs: &[Attribute]) -> Vec<String> {
-    cfgs.iter().map(|attr| quote::ToTokens::to_token_stream(attr).to_string()).collect()
+    cfgs.iter()
+        .map(|attr| quote::ToTokens::to_token_stream(attr).to_string())
+        .collect()
 }
 
 fn cfg_attributes(attrs: &[Attribute]) -> Vec<Attribute> {
-    attrs.iter().filter(|attr| attr.path().is_ident("cfg")).cloned().collect()
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("cfg"))
+        .cloned()
+        .collect()
 }
 
 /// Whether a `cfg` keeps an item to test builds: `cfg(test)`, or `cfg(all(.., test, ..))`.
@@ -759,7 +902,9 @@ fn is_test_only(attrs: &[Attribute]) -> bool {
             _ => false,
         }
     }
-    attrs.iter().any(|attr| attr.path().is_ident("cfg") && attr.parse_args::<syn::Meta>().is_ok_and(|meta| requires_test(&meta)))
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg") && attr.parse_args::<syn::Meta>().is_ok_and(|meta| requires_test(&meta))
+    })
 }
 
 trait MetaString {
@@ -771,7 +916,6 @@ impl MetaString for syn::Meta {
         quote!(#self).to_string()
     }
 }
-
 
 // =================================================================================================
 // discover!()
@@ -904,7 +1048,9 @@ fn expand_services(input: TokenStream2) -> syn::Result<TokenStream2> {
     let mut output = TokenStream2::new();
     for file in &scan.files {
         let path = file.to_string_lossy().into_owned();
-        output.extend(quote!(const _: &[u8] = ::core::include_bytes!(#path);));
+        output.extend(quote!(
+            const _: &[u8] = ::core::include_bytes!(#path);
+        ));
     }
 
     let mut services = scan.services.clone();
@@ -912,13 +1058,21 @@ fn expand_services(input: TokenStream2) -> syn::Result<TokenStream2> {
     services.dedup();
     let mut errors: Option<syn::Error> = None;
     for service in &services {
-        let Some(info) = unique_type(&scan, service) else { continue };
+        let Some(info) = unique_type(&scan, service) else {
+            continue;
+        };
         let module = info.module.clone();
         // A service annotated `#[prybox::expose]` is exposed by that, and only that...
-        if scan.impls.iter().any(|block| owns(block, &module, service) && block.explicit) {
+        if scan
+            .impls
+            .iter()
+            .any(|block| owns(block, &module, service) && block.explicit)
+        {
             continue;
         }
-        let Some((path, struct_cfgs)) = service_path(&scan, service) else { continue };
+        let Some((path, struct_cfgs)) = service_path(&scan, service) else {
+            continue;
+        };
         for block in scan.impls.iter().filter(|block| owns(block, &module, service)) {
             for method in &block.methods {
                 match discovered_method(&scan, service, &path, block, method) {
@@ -947,10 +1101,15 @@ fn expand_services(input: TokenStream2) -> syn::Result<TokenStream2> {
 /// The glue for each `#[model]` the macro's module can name, with its factory's states, its
 /// scopes, and its methods. Only with prybox's `database` feature, which models need.
 fn discovered_models(scan: &ServiceScan) -> TokenStream2 {
-    let mut models = Scan { deserializable: scan.deserializable.clone(), ..Scan::default() };
+    let mut models = Scan {
+        deserializable: scan.deserializable.clone(),
+        ..Scan::default()
+    };
     let mut owners = Vec::new();
     for (module, ident, model) in &scan.model_structs {
-        let Some((path, _)) = path_of(scan, module, ident) else { continue };
+        let Some((path, _)) = path_of(scan, module, ident) else {
+            continue;
+        };
         models.models.push(Model { path, ..model.clone() });
         owners.push((module.clone(), model.name.clone(), cfg_key(&model.cfgs)));
     }
@@ -981,11 +1140,17 @@ fn discovered_models(scan: &ServiceScan) -> TokenStream2 {
             if !builds_with(block, model_cfgs) {
                 continue;
             }
-            for method in block.methods.iter().filter(|method| cfg_attributes(&method.attrs).is_empty() && !is_skipped(method)) {
+            for method in block
+                .methods
+                .iter()
+                .filter(|method| cfg_attributes(&method.attrs).is_empty() && !is_skipped(method))
+            {
                 let callable = reaches(&method.vis, block.depth);
                 if let Some(builder) = scope_kind(method, name) {
                     if callable {
-                        found.1.push((name.clone(), method.sig.ident.unraw().to_string(), builder));
+                        found
+                            .1
+                            .push((name.clone(), method.sig.ident.unraw().to_string(), builder));
                     }
                 } else if !is_state_method(method, name) {
                     found.2.push((name.clone(), method.clone(), block.depth));
@@ -995,19 +1160,27 @@ fn discovered_models(scan: &ServiceScan) -> TokenStream2 {
     }
     // A factory the macro's module can call `Model::factory()` for, built under the model's `cfg`s...
     for factory in &scan.factories {
-        let Some((_, model, model_cfgs)) = owners.iter().find(|(_, model, _)| *model == factory.model) else { continue };
+        let Some((_, model, model_cfgs)) = owners.iter().find(|(_, model, _)| *model == factory.model) else {
+            continue;
+        };
         if !factory.reachable || cfg_key(&factory.cfgs) != *model_cfgs {
             continue;
         }
         models.factories.push((model.clone(), factory.name.clone()));
-        for block in scan.impls.iter().filter(|block| owns(block, &factory.module, &factory.name) && builds_with(block, model_cfgs)) {
+        for block in scan
+            .impls
+            .iter()
+            .filter(|block| owns(block, &factory.module, &factory.name) && builds_with(block, model_cfgs))
+        {
             for method in &block.methods {
                 if cfg_attributes(&method.attrs).is_empty()
                     && !is_skipped(method)
                     && is_state_method(method, &factory.name)
                     && reaches(&method.vis, block.depth)
                 {
-                    found.0.push((factory.name.clone(), method.sig.ident.unraw().to_string()));
+                    found
+                        .0
+                        .push((factory.name.clone(), method.sig.ident.unraw().to_string()));
                 }
             }
         }
@@ -1024,7 +1197,9 @@ fn discovered_jobs(scan: &ServiceScan) -> TokenStream2 {
     let mut output = TokenStream2::new();
     for (module, ident, cfgs) in &scan.jobs {
         // A job type the macro's module can't name is skipped rather than failing the build...
-        let Some((path, _)) = path_of(scan, module, ident) else { continue };
+        let Some((path, _)) = path_of(scan, module, ident) else {
+            continue;
+        };
         let short_name = ident.unraw().to_string();
         output.extend(quote! {
             #(#cfgs)*
@@ -1048,8 +1223,14 @@ fn discovered_events(scan: &ServiceScan) -> TokenStream2 {
     events.sort();
     events.dedup();
     for event in &events {
-        let Some((path, cfgs)) = service_path(scan, event) else { continue };
-        let rust_path = quote!(#path).to_string().replace(' ', "").trim_start_matches("self::").to_owned();
+        let Some((path, cfgs)) = service_path(scan, event) else {
+            continue;
+        };
+        let rust_path = quote!(#path)
+            .to_string()
+            .replace(' ', "")
+            .trim_start_matches("self::")
+            .to_owned();
         output.extend(quote! {
             #(#cfgs)*
             const _: () = {
@@ -1078,7 +1259,9 @@ fn discovered_events(scan: &ServiceScan) -> TokenStream2 {
     sections.sort();
     sections.dedup();
     for section in &sections {
-        let Some((path, cfgs)) = service_path(scan, section) else { continue };
+        let Some((path, cfgs)) = service_path(scan, section) else {
+            continue;
+        };
         let name = section_key(section);
         output.extend(quote! {
             #(#cfgs)*
@@ -1106,11 +1289,19 @@ fn discovered_events(scan: &ServiceScan) -> TokenStream2 {
         if !scan.models.contains(notifiable) {
             continue;
         }
-        let Some((path, mut cfgs)) = service_path(scan, notification) else { continue };
-        let Some((notifiable_path, notifiable_cfgs)) = service_path(scan, notifiable) else { continue };
+        let Some((path, mut cfgs)) = service_path(scan, notification) else {
+            continue;
+        };
+        let Some((notifiable_path, notifiable_cfgs)) = service_path(scan, notifiable) else {
+            continue;
+        };
         cfgs.extend(notifiable_cfgs);
         cfgs.extend(impl_cfgs.iter().cloned());
-        let rust_path = quote!(#path).to_string().replace(' ', "").trim_start_matches("self::").to_owned();
+        let rust_path = quote!(#path)
+            .to_string()
+            .replace(' ', "")
+            .trim_start_matches("self::")
+            .to_owned();
         notification_glue.extend(quote! {
             #(#cfgs)*
             const _: () = {
@@ -1155,13 +1346,17 @@ fn discovered_events(scan: &ServiceScan) -> TokenStream2 {
 
 /// `T` in a listener's first argument, `Event<T>`, when it's a plain type name.
 fn listened_event(signature: &syn::Signature) -> Option<String> {
-    let FnArg::Typed(first) = signature.inputs.first()? else { return None };
+    let FnArg::Typed(first) = signature.inputs.first()? else {
+        return None;
+    };
     let Type::Path(path) = &*first.ty else { return None };
     let segment = path.path.segments.last()?;
     if segment.ident != "Event" {
         return None;
     }
-    let PathArguments::AngleBracketed(arguments) = &segment.arguments else { return None };
+    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return None;
+    };
     arguments.args.iter().find_map(|argument| match argument {
         GenericArgument::Type(ty) => simple_type_name(ty),
         _ => None,
@@ -1179,7 +1374,11 @@ fn simple_type_name(ty: &Type) -> Option<String> {
 fn derives(attrs: &[Attribute], name: &str) -> bool {
     attrs.iter().filter(|attr| attr.path().is_ident("derive")).any(|attr| {
         attr.parse_args_with(syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated)
-            .is_ok_and(|paths| paths.iter().any(|path| path.segments.last().is_some_and(|segment| segment.ident == name)))
+            .is_ok_and(|paths| {
+                paths
+                    .iter()
+                    .any(|path| path.segments.last().is_some_and(|segment| segment.ident == name))
+            })
     })
 }
 
@@ -1200,9 +1399,16 @@ fn unique_type<'a>(scan: &'a ServiceScan, name: &str) -> Option<&'a StructInfo> 
 /// How the macro's module names the struct `ident` defined in `module`: where it's defined, or
 /// through a `pub use`. `None` when it can't, as for a struct in a private module.
 fn path_of(scan: &ServiceScan, module: &[Ident], ident: &Ident) -> Option<(TokenStream2, Vec<Attribute>)> {
-    let info = scan.structs.iter().find(|info| info.module == module && info.ident == *ident)?;
+    let info = scan
+        .structs
+        .iter()
+        .find(|info| info.module == module && info.ident == *ident)?;
     let path = |module: &[Ident], ident: &Ident| {
-        if module.is_empty() { quote!(self::#ident) } else { quote!(self::#(#module)::*::#ident) }
+        if module.is_empty() {
+            quote!(self::#ident)
+        } else {
+            quote!(self::#(#module)::*::#ident)
+        }
     };
     if info.visible {
         return Some((path(&info.module, &info.ident), info.cfgs.clone()));
@@ -1242,13 +1448,21 @@ fn discovered_method(
     let signature = &method.sig;
     // A marked method that can't be exposed says why; an unmarked one is just left out...
     let refuse = |spanned: &dyn quote::ToTokens, message: &str| -> syn::Result<Option<TokenStream2>> {
-        if marked { Err(syn::Error::new_spanned(spanned, message)) } else { Ok(None) }
+        if marked {
+            Err(syn::Error::new_spanned(spanned, message))
+        } else {
+            Ok(None)
+        }
     };
 
     let receiver = signature.receiver();
-    let shared_self = receiver.is_some_and(|r| r.reference.is_some() && r.mutability.is_none() && r.colon_token.is_none());
+    let shared_self =
+        receiver.is_some_and(|r| r.reference.is_some() && r.mutability.is_none() && r.colon_token.is_none());
     if receiver.is_some() && !shared_self {
-        return refuse(&signature.inputs, "the container shares services, so exposed methods take `&self`");
+        return refuse(
+            &signature.inputs,
+            "the container shares services, so exposed methods take `&self`",
+        );
     }
     if receiver.is_none() && !marked {
         return Ok(None);
@@ -1258,13 +1472,19 @@ fn discovered_method(
         return Ok(None);
     }
     if !reaches(&method.vis, block.depth) {
-        return refuse(&method.vis, "scripts reach only methods the crate root can call; make it `pub`");
+        return refuse(
+            &method.vis,
+            "scripts reach only methods the crate root can call; make it `pub`",
+        );
     }
     if !signature.generics.params.is_empty() {
         return refuse(&signature.generics, "`#[prybox::expose]` methods can't be generic");
     }
     if let Some(unsafety) = &signature.unsafety {
-        return refuse(unsafety, "`#[prybox::expose]` can't call an `unsafe fn`: its caller has to uphold what it requires");
+        return refuse(
+            unsafety,
+            "`#[prybox::expose]` can't call an `unsafe fn`: its caller has to uphold what it requires",
+        );
     }
     if matches!(&signature.output, ReturnType::Type(_, ty) if matches!(&**ty, Type::ImplTrait(_))) {
         return refuse(&signature.output, "a method returning `impl Trait` can't be exposed");
@@ -1272,13 +1492,22 @@ fn discovered_method(
 
     let ident = &signature.ident;
     let rust_name = ident.unraw().to_string();
-    let script_name = format!("{service}.{}", args.name.clone().unwrap_or_else(|| camel_case(&rust_name)));
+    let script_name = format!(
+        "{service}.{}",
+        args.name.clone().unwrap_or_else(|| camel_case(&rust_name))
+    );
 
-    let Some(discovered) = discovered_params(signature, marked, &script_name, &scan.models, &scan.deserializable)? else {
+    let Some(discovered) = discovered_params(signature, marked, &script_name, &scan.models, &scan.deserializable)?
+    else {
         return Ok(None);
     };
     let tie = discovered.tie(&quote!(<#path>::#ident), signature);
-    let DiscoveredParams { mut bindings, call_arguments, params, .. } = discovered;
+    let DiscoveredParams {
+        mut bindings,
+        call_arguments,
+        params,
+        ..
+    } = discovered;
     bindings.insert(0, tie);
 
     let invoke = if shared_self {
@@ -1291,7 +1520,11 @@ fn discovered_method(
 
     let doc = doc_comment(&method.attrs);
     let read_only = args.read_only;
-    let type_path = quote!(#path).to_string().replace(' ', "").trim_start_matches("self::").to_owned();
+    let type_path = quote!(#path)
+        .to_string()
+        .replace(' ', "")
+        .trim_start_matches("self::")
+        .to_owned();
     let rust_path = format!("{type_path}::{rust_name}");
     let mut cfgs = block.cfgs.clone();
     cfgs.extend(cfg_attributes(&method.attrs));
@@ -1383,8 +1616,14 @@ fn discovered_params(
     for (position, input) in signature.inputs.iter().enumerate() {
         let FnArg::Typed(typed) = input else { continue };
         let (binding, param_name) = match &*typed.pat {
-            Pat::Ident(pat) => (format_ident!("__prybox_argument_{}", position), pat.ident.unraw().to_string()),
-            _ => (format_ident!("__prybox_argument_{}", position), format!("argument {}", position + 1)),
+            Pat::Ident(pat) => (
+                format_ident!("__prybox_argument_{}", position),
+                pat.ident.unraw().to_string(),
+            ),
+            _ => (
+                format_ident!("__prybox_argument_{}", position),
+                format!("argument {}", position + 1),
+            ),
         };
         let ty = &*typed.ty;
         let witness = format_ident!("__prybox_type_{}", position);
@@ -1400,7 +1639,10 @@ fn discovered_params(
         }
         if matches!(ty, Type::Reference(_)) {
             if marked {
-                return Err(syn::Error::new_spanned(ty, "exposed methods take owned values from scripts (such as `String`, not `&str`)"));
+                return Err(syn::Error::new_spanned(
+                    ty,
+                    "exposed methods take owned values from scripts (such as `String`, not `&str`)",
+                ));
             }
             return Ok(None);
         }
@@ -1425,15 +1667,13 @@ fn discovered_params(
         if let Some(tied) = tie_arguments.last_mut() {
             *tied = quote!(#witness.value());
         }
-        let fallback = if marked {
-            quote!()
-        } else {
-            quote!(ArgFallback as _,)
-        };
-        let marked_fallback = marked.then(|| quote! {
-            ::prybox::__prybox_without_database! {
-                #[allow(unused_imports)]
-                use #p::ArgFallback as _;
+        let fallback = if marked { quote!() } else { quote!(ArgFallback as _,) };
+        let marked_fallback = marked.then(|| {
+            quote! {
+                ::prybox::__prybox_without_database! {
+                    #[allow(unused_imports)]
+                    use #p::ArgFallback as _;
+                }
             }
         });
         bindings.push(quote! {
@@ -1446,7 +1686,13 @@ fn discovered_params(
         });
         call_arguments.push(quote!(#binding));
     }
-    Ok(Some(DiscoveredParams { bindings, call_arguments, params, witnesses, tie_arguments }))
+    Ok(Some(DiscoveredParams {
+        bindings,
+        call_arguments,
+        params,
+        witnesses,
+        tie_arguments,
+    }))
 }
 
 /// Whether `ty` is `Self`.
@@ -1477,7 +1723,9 @@ fn discovered_result(signature: &syn::Signature, invoke: TokenStream2, script_na
         invoke
     };
     match &signature.output {
-        ReturnType::Default => quote! {{ #call; ::core::result::Result::<#p::Json, ::laravel::Error>::Ok(#p::Json::Null) }},
+        ReturnType::Default => {
+            quote! {{ #call; ::core::result::Result::<#p::Json, ::laravel::Error>::Ok(#p::Json::Null) }}
+        }
         ReturnType::Type(_, ty) if returns_result(ty) => quote! {
             match #call {
                 ::core::result::Result::Ok(value) => (&&&#p::Shown(&value)).show(#script_name),
@@ -1495,13 +1743,17 @@ fn deserializable(ty: &Type, crate_types: &[String]) -> bool {
         "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "bool",
         "char", "String", "Value", "Json",
     ];
-    const CONTAINERS: &[&str] = &["Option", "Vec", "Box", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "VecDeque"];
+    const CONTAINERS: &[&str] = &[
+        "Option", "Vec", "Box", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "VecDeque",
+    ];
     match ty {
         Type::Paren(inner) => deserializable(&inner.elem, crate_types),
         Type::Tuple(tuple) => tuple.elems.iter().all(|elem| deserializable(elem, crate_types)),
         Type::Array(array) => deserializable(&array.elem, crate_types),
         Type::Path(path) if path.qself.is_none() => {
-            let Some(segment) = path.path.segments.last() else { return false };
+            let Some(segment) = path.path.segments.last() else {
+                return false;
+            };
             let name = segment.ident.unraw().to_string();
             match &segment.arguments {
                 PathArguments::None => SCALARS.contains(&name.as_str()) || crate_types.contains(&name),
@@ -1544,10 +1796,17 @@ fn collect_service_file(
     visible: bool,
     scan: &mut ServiceScan,
 ) -> syn::Result<()> {
-    let source = std::fs::read_to_string(file)
-        .map_err(|error| syn::Error::new(Span::call_site(), format!("prybox::discover!: can't read {}: {error}", file.display())))?;
+    let source = std::fs::read_to_string(file).map_err(|error| {
+        syn::Error::new(
+            Span::call_site(),
+            format!("prybox::discover!: can't read {}: {error}", file.display()),
+        )
+    })?;
     let parsed = syn::parse_file(&source).map_err(|error| {
-        syn::Error::new(Span::call_site(), format!("prybox::discover!: can't parse {}: {error}", file.display()))
+        syn::Error::new(
+            Span::call_site(),
+            format!("prybox::discover!: can't parse {}: {error}", file.display()),
+        )
     })?;
     scan.files.push(file.to_path_buf());
     collect_service_items(&parsed.items, directory, module, cfgs, visible, scan)
@@ -1562,7 +1821,11 @@ fn collect_service_items(
     scan: &mut ServiceScan,
 ) -> syn::Result<()> {
     let depth = module.len();
-    let is_service = |attrs: &[Attribute]| attrs.iter().any(|attr| last_segment_is(attr, "singleton") || last_segment_is(attr, "bind"));
+    let is_service = |attrs: &[Attribute]| {
+        attrs
+            .iter()
+            .any(|attr| last_segment_is(attr, "singleton") || last_segment_is(attr, "bind"))
+    };
     for item in items {
         match item {
             Item::Struct(item) => {
@@ -1581,7 +1844,10 @@ fn collect_service_items(
                     }
                 }
                 if let Some(attr) = item.attrs.iter().find(|attr| last_segment_is(attr, "factory")) {
-                    let model = attr.parse_args::<syn::Path>().ok().and_then(|path| path.segments.last().map(|s| s.ident.unraw().to_string()));
+                    let model = attr
+                        .parse_args::<syn::Path>()
+                        .ok()
+                        .and_then(|path| path.segments.last().map(|s| s.ident.unraw().to_string()));
                     if let Some(model) = model {
                         scan.factories.push(FactoryInfo {
                             model,
@@ -1625,7 +1891,9 @@ fn collect_service_items(
                     scan.events.push(event);
                 }
             }
-            Item::Impl(item) if item.trait_.is_none() && item.attrs.iter().any(|attr| last_segment_is(attr, "listener")) => {
+            Item::Impl(item)
+                if item.trait_.is_none() && item.attrs.iter().any(|attr| last_segment_is(attr, "listener")) =>
+            {
                 for item in &item.items {
                     if let syn::ImplItem::Fn(method) = item {
                         if method.sig.ident == "handle" {
@@ -1635,14 +1903,24 @@ fn collect_service_items(
                 }
             }
             // `impl Notification<User> for InvoicePaid`...
-            Item::Impl(item) if item.trait_.as_ref().is_some_and(|(_, path, _)| path.segments.last().is_some_and(|s| s.ident == "Notification")) => {
-                let notifiable = item.trait_.as_ref().and_then(|(_, path, _)| match &path.segments.last()?.arguments {
-                    PathArguments::AngleBracketed(arguments) => arguments.args.iter().find_map(|argument| match argument {
-                        GenericArgument::Type(ty) => simple_type_name(ty),
+            Item::Impl(item)
+                if item
+                    .trait_
+                    .as_ref()
+                    .is_some_and(|(_, path, _)| path.segments.last().is_some_and(|s| s.ident == "Notification")) =>
+            {
+                let notifiable = item
+                    .trait_
+                    .as_ref()
+                    .and_then(|(_, path, _)| match &path.segments.last()?.arguments {
+                        PathArguments::AngleBracketed(arguments) => {
+                            arguments.args.iter().find_map(|argument| match argument {
+                                GenericArgument::Type(ty) => simple_type_name(ty),
+                                _ => None,
+                            })
+                        }
                         _ => None,
-                    }),
-                    _ => None,
-                });
+                    });
                 if let (Some(notification), Some(notifiable)) = (simple_type_name(&item.self_ty), notifiable) {
                     if item.generics.params.is_empty() {
                         let mut impl_cfgs = cfgs.to_vec();
@@ -1654,7 +1932,11 @@ fn collect_service_items(
             // `#[singleton] async fn stripe(..) -> laravel::Result<Stripe>` registers a `Stripe`...
             Item::Fn(item) if is_service(&item.attrs) => {
                 if let ReturnType::Type(_, ty) = &item.sig.output {
-                    let built = if returns_result(ty) { result_ok_type(ty) } else { Some(&**ty) };
+                    let built = if returns_result(ty) {
+                        result_ok_type(ty)
+                    } else {
+                        Some(&**ty)
+                    };
                     if let Some(Type::Path(path)) = built {
                         if let Some(segment) = path.path.segments.last() {
                             scan.services.push(segment.ident.unraw().to_string());
@@ -1672,7 +1954,9 @@ fn collect_service_items(
                                 scan.jobs.push((module.to_vec(), ident.clone(), impl_cfgs.clone()));
                             }
                         }
-                        let Some(owner_module) = owner_module(&path.path, module, scan.at_crate_root) else { continue };
+                        let Some(owner_module) = owner_module(&path.path, module, scan.at_crate_root) else {
+                            continue;
+                        };
                         scan.impls.push(ImplInfo {
                             owner: segment.ident.unraw().to_string(),
                             owner_module,
@@ -1725,7 +2009,13 @@ fn collect_service_items(
 
 /// Record the names a `pub use` makes visible in `module`. `prefix` is the module the path so far
 /// points into, relative to the macro's.
-fn collect_aliases(tree: &syn::UseTree, module: &[Ident], prefix: &[Ident], cfgs: &[Attribute], scan: &mut ServiceScan) {
+fn collect_aliases(
+    tree: &syn::UseTree,
+    module: &[Ident],
+    prefix: &[Ident],
+    cfgs: &[Attribute],
+    scan: &mut ServiceScan,
+) {
     match tree {
         syn::UseTree::Path(path) => {
             let mut next = prefix.to_vec();
@@ -1760,7 +2050,13 @@ fn collect_aliases(tree: &syn::UseTree, module: &[Ident], prefix: &[Ident], cfgs
             cfgs: cfgs.to_vec(),
         }),
         syn::UseTree::Glob(_) => {
-            scan.aliases.push(Alias { module: module.to_vec(), name: None, target_module: prefix.to_vec(), target: None, cfgs: cfgs.to_vec() });
+            scan.aliases.push(Alias {
+                module: module.to_vec(),
+                name: None,
+                target_module: prefix.to_vec(),
+                target: None,
+                cfgs: cfgs.to_vec(),
+            });
         }
         syn::UseTree::Group(group) => {
             for tree in &group.items {
@@ -1772,13 +2068,17 @@ fn collect_aliases(tree: &syn::UseTree, module: &[Ident], prefix: &[Ident], cfgs
 }
 
 fn derives_deserialize(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|attr| attr.path().is_ident("derive") && attr.meta.to_token_stream_string().contains("Deserialize"))
+    attrs
+        .iter()
+        .any(|attr| attr.path().is_ident("derive") && attr.meta.to_token_stream_string().contains("Deserialize"))
 }
 
 /// `T` in `Result<T, E>`.
 fn result_ok_type(ty: &Type) -> Option<&Type> {
     let Type::Path(path) = ty else { return None };
-    let PathArguments::AngleBracketed(arguments) = &path.path.segments.last()?.arguments else { return None };
+    let PathArguments::AngleBracketed(arguments) = &path.path.segments.last()?.arguments else {
+        return None;
+    };
     arguments.args.iter().find_map(|argument| match argument {
         GenericArgument::Type(ty) => Some(ty),
         _ => None,
@@ -1851,9 +2151,17 @@ fn is_associated_in_source(ident: &Ident) -> bool {
     fn walk(items: &[Item], ident: &Ident, in_impl: &mut bool, free: &mut bool) {
         for item in items {
             match item {
-                Item::Fn(function) if function.sig.ident == *ident && function.attrs.iter().any(is_expose_attribute) => *free = true,
+                Item::Fn(function)
+                    if function.sig.ident == *ident && function.attrs.iter().any(is_expose_attribute) =>
+                {
+                    *free = true
+                }
                 Item::Impl(block) => {
-                    if block.items.iter().any(|item| matches!(item, syn::ImplItem::Fn(method) if method.sig.ident == *ident)) {
+                    if block
+                        .items
+                        .iter()
+                        .any(|item| matches!(item, syn::ImplItem::Fn(method) if method.sig.ident == *ident))
+                    {
                         *in_impl = true;
                     }
                 }
@@ -1866,10 +2174,20 @@ fn is_associated_in_source(ident: &Ident) -> bool {
             }
         }
     }
-    let Some(file) = proc_macro::Span::call_site().local_file() else { return false };
-    let file = if file.is_relative() { std::env::current_dir().unwrap_or_default().join(file) } else { file };
-    let Ok(source) = std::fs::read_to_string(file) else { return false };
-    let Ok(parsed) = syn::parse_file(&source) else { return false };
+    let Some(file) = proc_macro::Span::call_site().local_file() else {
+        return false;
+    };
+    let file = if file.is_relative() {
+        std::env::current_dir().unwrap_or_default().join(file)
+    } else {
+        file
+    };
+    let Ok(source) = std::fs::read_to_string(file) else {
+        return false;
+    };
+    let Ok(parsed) = syn::parse_file(&source) else {
+        return false;
+    };
     let (mut in_impl, mut free) = (false, false);
     walk(&parsed.items, ident, &mut in_impl, &mut free);
     in_impl && !free
@@ -1896,10 +2214,16 @@ struct Exposed {
 fn expose_signature(signature: &syn::Signature, target: Target<'_>, script_name: &str) -> syn::Result<Exposed> {
     let p = quote!(::prybox::__private);
     if !signature.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(&signature.generics, "`#[prybox::expose]` functions can't be generic"));
+        return Err(syn::Error::new_spanned(
+            &signature.generics,
+            "`#[prybox::expose]` functions can't be generic",
+        ));
     }
     if let Some(unsafety) = &signature.unsafety {
-        return Err(syn::Error::new_spanned(unsafety, "`#[prybox::expose]` can't call an `unsafe fn`: its caller has to uphold what it requires"));
+        return Err(syn::Error::new_spanned(
+            unsafety,
+            "`#[prybox::expose]` can't call an `unsafe fn`: its caller has to uphold what it requires",
+        ));
     }
 
     let mut bindings = Vec::new();
@@ -1910,7 +2234,8 @@ fn expose_signature(signature: &syn::Signature, target: Target<'_>, script_name:
         let typed = match input {
             FnArg::Typed(typed) => typed,
             FnArg::Receiver(receiver) => {
-                let shared = receiver.reference.is_some() && receiver.mutability.is_none() && receiver.colon_token.is_none();
+                let shared =
+                    receiver.reference.is_some() && receiver.mutability.is_none() && receiver.colon_token.is_none();
                 if matches!(target, Target::Method(_)) && shared {
                     continue;
                 }
@@ -1918,7 +2243,9 @@ fn expose_signature(signature: &syn::Signature, target: Target<'_>, script_name:
                     receiver,
                     match target {
                         Target::Function(_) => "put `#[prybox::expose]` on the `impl` block to expose methods",
-                        _ => "the container shares services, so exposed methods take `&self`; mark this one `#[prybox::expose(skip)]`",
+                        _ => {
+                            "the container shares services, so exposed methods take `&self`; mark this one `#[prybox::expose(skip)]`"
+                        }
                     },
                 ));
             }
@@ -1961,7 +2288,11 @@ fn expose_signature(signature: &syn::Signature, target: Target<'_>, script_name:
         }
         Target::Associated(ident) => quote!(Self::#ident(#(#call_arguments),*)),
     };
-    let call = if signature.asyncness.is_some() { quote!(#invoke.await) } else { invoke };
+    let call = if signature.asyncness.is_some() {
+        quote!(#invoke.await)
+    } else {
+        invoke
+    };
     // A model, or an `Option` or `Vec` of one, goes to the script as records it can call the
     // model's methods on...
     let show = quote! {{
@@ -2009,7 +2340,10 @@ fn doc_comment(attrs: &[Attribute]) -> String {
         .filter(|attr| attr.path().is_ident("doc"))
         .filter_map(|attr| match &attr.meta {
             syn::Meta::NameValue(meta) => match &meta.value {
-                syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(text), .. }) => Some(text.value().trim().to_owned()),
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(text),
+                    ..
+                }) => Some(text.value().trim().to_owned()),
                 _ => None,
             },
             _ => None,
@@ -2059,7 +2393,10 @@ fn expose_function(args: ExposeArgs, function: ItemFn) -> syn::Result<TokenStrea
 
 /// Whether an attribute is `#[prybox::expose]` (or `#[expose]`, imported).
 fn is_expose_attribute(attr: &Attribute) -> bool {
-    attr.path().segments.last().is_some_and(|segment| segment.ident == "expose")
+    attr.path()
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == "expose")
 }
 
 /// `#[prybox::expose] impl Billing { .. }`: each `pub fn` taking `&self` becomes
@@ -2073,13 +2410,24 @@ fn expose_impl(args: ExposeArgs, mut block: syn::ItemImpl) -> syn::Result<TokenS
         ));
     }
     if !block.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(&block.generics, "`#[prybox::expose]` can't expose a generic `impl` block"));
+        return Err(syn::Error::new_spanned(
+            &block.generics,
+            "`#[prybox::expose]` can't expose a generic `impl` block",
+        ));
     }
     let self_ty = block.self_ty.clone();
     let Type::Path(type_path) = &*self_ty else {
-        return Err(syn::Error::new_spanned(&self_ty, "`#[prybox::expose]` exposes a named service type"));
+        return Err(syn::Error::new_spanned(
+            &self_ty,
+            "`#[prybox::expose]` exposes a named service type",
+        ));
     };
-    let type_name = type_path.path.segments.last().map(|segment| segment.ident.unraw().to_string()).unwrap_or_default();
+    let type_name = type_path
+        .path
+        .segments
+        .last()
+        .map(|segment| segment.ident.unraw().to_string())
+        .unwrap_or_default();
     let service_name = args.name.clone().unwrap_or_else(|| type_name.clone());
 
     let mut wrappers = Vec::new();
@@ -2129,7 +2477,11 @@ fn expose_impl(args: ExposeArgs, mut block: syn::ItemImpl) -> syn::Result<TokenS
         let rust_name = ident.unraw().to_string();
         let method_name = method_args.name.clone().unwrap_or_else(|| camel_case(&rust_name));
         let script_name = format!("{service_name}.{method_name}");
-        let target = if takes_self { Target::Method(&ident) } else { Target::Associated(&ident) };
+        let target = if takes_self {
+            Target::Method(&ident)
+        } else {
+            Target::Associated(&ident)
+        };
         let Exposed { body, params } = match expose_signature(&method.sig, target, &script_name) {
             Ok(exposed) => exposed,
             Err(error) => {
@@ -2251,7 +2603,9 @@ fn inject_target(ty: &Type) -> Option<&Type> {
     if segment.ident != "Inject" {
         return None;
     }
-    let PathArguments::AngleBracketed(arguments) = &segment.arguments else { return None };
+    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return None;
+    };
     arguments.args.iter().find_map(|argument| match argument {
         GenericArgument::Type(ty) => Some(ty),
         _ => None,
@@ -2274,12 +2628,18 @@ mod tests {
 
     #[test]
     fn ties_every_parameter_it_reads_to_a_declared_witness() {
-        let method: syn::ImplItemFn = syn::parse_quote! { pub fn shelf(&self, book: Option<Book>, limit: i64) -> i64 { 0 } };
+        let method: syn::ImplItemFn =
+            syn::parse_quote! { pub fn shelf(&self, book: Option<Book>, limit: i64) -> i64 { 0 } };
         let names = ["Book".to_owned()];
-        let found = super::discovered_params(&method.sig, false, "Catalog.shelf", &names, &names).unwrap().unwrap();
+        let found = super::discovered_params(&method.sig, false, "Catalog.shelf", &names, &names)
+            .unwrap()
+            .unwrap();
         let tie = found.tie(&quote::quote!(<Catalog>::shelf), &method.sig).to_string();
         for witness in ["__prybox_type_1", "__prybox_type_2"] {
-            assert!(tie.contains(&format!("let {witness}")) && tie.contains(&format!("{witness} . value ()")), "{tie}");
+            assert!(
+                tie.contains(&format!("let {witness}")) && tie.contains(&format!("{witness} . value ()")),
+                "{tie}"
+            );
         }
     }
 
@@ -2303,11 +2663,26 @@ mod tests {
     #[test]
     fn knows_what_serde_can_read() {
         let crate_types = vec!["Refund".to_owned()];
-        for ty in ["i64", "String", "Option<Vec<u32>>", "HashMap<String, f64>", "serde_json::Value", "(i64, bool)", "Refund", "Option<Refund>"] {
+        for ty in [
+            "i64",
+            "String",
+            "Option<Vec<u32>>",
+            "HashMap<String, f64>",
+            "serde_json::Value",
+            "(i64, bool)",
+            "Refund",
+            "Option<Refund>",
+        ] {
             let ty: Type = syn::parse_str(ty).unwrap();
             assert!(deserializable(&ty, &crate_types), "{}", quote!(#ty));
         }
-        for ty in ["&str", "Client", "Option<Client>", "impl Into<String>", "Section<Config>"] {
+        for ty in [
+            "&str",
+            "Client",
+            "Option<Client>",
+            "impl Into<String>",
+            "Section<Config>",
+        ] {
             let ty: Type = syn::parse_str(ty).unwrap();
             assert!(!deserializable(&ty, &crate_types), "{}", quote!(#ty));
         }
@@ -2323,7 +2698,10 @@ mod tests {
 
     #[test]
     fn follows_pub_use_aliases() {
-        let mut scan = ServiceScan { at_crate_root: true, ..ServiceScan::default() };
+        let mut scan = ServiceScan {
+            at_crate_root: true,
+            ..ServiceScan::default()
+        };
         let services = vec![Ident::new("services", Span::call_site())];
         let tree: syn::ItemUse = syn::parse_str("pub use catalog::{Catalog, Shelf as Rack};").unwrap();
         collect_aliases(&tree.tree, &services, &services, &[], &mut scan);
@@ -2333,9 +2711,18 @@ mod tests {
             .aliases
             .iter()
             .map(|alias| {
-                let module = alias.target_module.iter().map(ToString::to_string).collect::<Vec<_>>().join("::");
+                let module = alias
+                    .target_module
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("::");
                 let name = alias.name.as_ref().map_or("*".to_owned(), ToString::to_string);
-                (name, module, alias.target.as_ref().map_or("*".to_owned(), ToString::to_string))
+                (
+                    name,
+                    module,
+                    alias.target.as_ref().map_or("*".to_owned(), ToString::to_string),
+                )
             })
             .collect();
         assert_eq!(

@@ -10,10 +10,51 @@ use crate::session::State;
 
 /// Commands that only read, which read-only and dry-run sessions may run.
 const READ_COMMANDS: &[&str] = &[
-    "GET", "MGET", "EXISTS", "TTL", "PTTL", "TYPE", "STRLEN", "GETRANGE", "KEYS", "SCAN", "HGET", "HMGET", "HGETALL",
-    "HKEYS", "HVALS", "HLEN", "HEXISTS", "HSCAN", "LRANGE", "LLEN", "LINDEX", "SMEMBERS", "SISMEMBER", "SCARD",
-    "SSCAN", "ZRANGE", "ZRANGEBYSCORE", "ZREVRANGE", "ZSCORE", "ZCARD", "ZCOUNT", "ZRANK", "ZSCAN", "PING", "INFO",
-    "DBSIZE", "TIME", "MEMORY", "OBJECT", "XRANGE", "XLEN", "XINFO", "PFCOUNT", "BITCOUNT", "GETBIT",
+    "GET",
+    "MGET",
+    "EXISTS",
+    "TTL",
+    "PTTL",
+    "TYPE",
+    "STRLEN",
+    "GETRANGE",
+    "KEYS",
+    "SCAN",
+    "HGET",
+    "HMGET",
+    "HGETALL",
+    "HKEYS",
+    "HVALS",
+    "HLEN",
+    "HEXISTS",
+    "HSCAN",
+    "LRANGE",
+    "LLEN",
+    "LINDEX",
+    "SMEMBERS",
+    "SISMEMBER",
+    "SCARD",
+    "SSCAN",
+    "ZRANGE",
+    "ZRANGEBYSCORE",
+    "ZREVRANGE",
+    "ZSCORE",
+    "ZCARD",
+    "ZCOUNT",
+    "ZRANK",
+    "ZSCAN",
+    "PING",
+    "INFO",
+    "DBSIZE",
+    "TIME",
+    "MEMORY",
+    "OBJECT",
+    "XRANGE",
+    "XLEN",
+    "XINFO",
+    "PFCOUNT",
+    "BITCOUNT",
+    "GETBIT",
 ];
 
 pub(super) async fn call(state: &State, args: Args) -> Result<Json, HostError> {
@@ -21,7 +62,11 @@ pub(super) async fn call(state: &State, args: Args) -> Result<Json, HostError> {
     let arguments: Vec<String> = args.get_or(1, Vec::new())?;
     let name = command.to_ascii_uppercase();
 
-    let effect = if READ_COMMANDS.contains(&name.as_str()) { Effect::Read } else { Effect::External };
+    let effect = if READ_COMMANDS.contains(&name.as_str()) {
+        Effect::Read
+    } else {
+        Effect::External
+    };
     guard::check(state.mode(), effect, &format!("redis {name}"))?;
 
     let mut connection = laravel::redis::default_connection().map_err(laravel_error)?;
@@ -29,7 +74,10 @@ pub(super) async fn call(state: &State, args: Args) -> Result<Json, HostError> {
     for argument in &arguments {
         cmd.arg(argument);
     }
-    let value: Value = cmd.query_async(&mut connection).await.map_err(|error| HostError::new(error.to_string()))?;
+    let value: Value = cmd
+        .query_async(&mut connection)
+        .await
+        .map_err(|error| HostError::new(error.to_string()))?;
     Ok(to_json(value))
 }
 

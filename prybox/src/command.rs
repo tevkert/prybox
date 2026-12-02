@@ -166,7 +166,8 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
         config.starting_mode(&environment)
     };
     let timeout = match args.timeout {
-        Some(seconds) => crate::engine::timeout_from_seconds(seconds).map_err(|error| laravel::Error::msg(format!("--timeout: {error}")))?,
+        Some(seconds) => crate::engine::timeout_from_seconds(seconds)
+            .map_err(|error| laravel::Error::msg(format!("--timeout: {error}")))?,
         None => config.default_timeout,
     };
 
@@ -188,9 +189,15 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
     }
 
     let script = if args.describe {
-        Script::Code { source: "await prybox.describe()".into(), origin: "describe" }
+        Script::Code {
+            source: "await prybox.describe()".into(),
+            origin: "describe",
+        }
     } else if let Some(code) = &args.execute {
-        Script::Code { source: code.clone(), origin: "execute" }
+        Script::Code {
+            source: code.clone(),
+            origin: "execute",
+        }
     } else if let Some(file) = &args.file {
         let source = std::fs::read_to_string(file)
             .map_err(|error| laravel::Error::msg(format!("can't read `{}`: {error}", file.display())))?;
@@ -208,7 +215,10 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
     } else {
         let mut source = String::new();
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut source)?;
-        Script::Code { source, origin: "stdin" }
+        Script::Code {
+            source,
+            origin: "stdin",
+        }
     };
 
     let mut includes = Vec::with_capacity(args.include.len());
@@ -232,7 +242,13 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
         }
         Script::Interactive => {
             let history = args.history.or_else(|| config.history_file.clone());
-            let options = crate::repl::Options { mode, timeout, history, environment, includes };
+            let options = crate::repl::Options {
+                mode,
+                timeout,
+                history,
+                environment,
+                includes,
+            };
             crate::repl::run(app, options).await
         }
     }

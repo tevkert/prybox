@@ -13,9 +13,10 @@ use nu_ansi_term::Style;
 
 use crate::output::palette;
 use reedline::{
-    ColumnarMenu, Completer, CompletionResult, EditCommand, Emacs, FileBackedHistory, Highlighter, KeyCode, KeyModifiers, MenuBuilder,
-    Prompt, PromptEditMode, PromptHistorySearch, PromptHistorySearchStatus, Reedline, ReedlineEvent, ReedlineMenu, SearchQuery,
-    Signal, Span, StyledText, Suggestion, ValidationResult, Validator, default_emacs_keybindings,
+    ColumnarMenu, Completer, CompletionResult, EditCommand, Emacs, FileBackedHistory, Highlighter, KeyCode,
+    KeyModifiers, MenuBuilder, Prompt, PromptEditMode, PromptHistorySearch, PromptHistorySearchStatus, Reedline,
+    ReedlineEvent, ReedlineMenu, SearchQuery, Signal, Span, StyledText, Suggestion, ValidationResult, Validator,
+    default_emacs_keybindings,
 };
 
 use crate::engine::js::{self, TokenKind};
@@ -47,9 +48,17 @@ pub(crate) struct PromptState {
 }
 
 enum Request {
-    Read { prompt: PromptState, prefill: Option<String>, reply: tokio::sync::oneshot::Sender<Input> },
+    Read {
+        prompt: PromptState,
+        prefill: Option<String>,
+        reply: tokio::sync::oneshot::Sender<Input>,
+    },
     ClearScreen,
-    History { filter: String, limit: usize, reply: tokio::sync::oneshot::Sender<Vec<String>> },
+    History {
+        filter: String,
+        limit: usize,
+        reply: tokio::sync::oneshot::Sender<Vec<String>>,
+    },
 }
 
 /// What the completer and highlighter know about the session, refreshed after each evaluation.
@@ -80,40 +89,42 @@ impl Editor {
         let (requests, receiver) = std::sync::mpsc::channel::<Request>();
         let (started, started_receiver) = std::sync::mpsc::channel::<Option<String>>();
 
-        std::thread::Builder::new().name("prybox-editor".into()).spawn(move || {
-            let (mut editor, warning) = build(history, completion);
-            let _ = started.send(warning);
+        std::thread::Builder::new()
+            .name("prybox-editor".into())
+            .spawn(move || {
+                let (mut editor, warning) = build(history, completion);
+                let _ = started.send(warning);
 
-            for request in receiver {
-                match request {
-                    Request::Read { prompt, prefill, reply } => {
-                        if let Some(text) = prefill {
-                            editor.run_edit_commands(&[EditCommand::InsertString(text)]);
+                for request in receiver {
+                    match request {
+                        Request::Read { prompt, prefill, reply } => {
+                            if let Some(text) = prefill {
+                                editor.run_edit_commands(&[EditCommand::InsertString(text)]);
+                            }
+                            let input = match editor.read_line(&ReplPrompt(prompt)) {
+                                Ok(Signal::Success(line)) => Input::Line(line),
+                                Ok(Signal::CtrlC(buffer)) if !buffer.trim().is_empty() => Input::Cleared,
+                                Ok(Signal::CtrlC(_)) => Input::Interrupted,
+                                Ok(Signal::CtrlD) => Input::Eof,
+                                Ok(_) => Input::Interrupted,
+                                Err(error) => Input::Failed(error.to_string()),
+                            };
+                            let _ = reply.send(input);
                         }
-                        let input = match editor.read_line(&ReplPrompt(prompt)) {
-                            Ok(Signal::Success(line)) => Input::Line(line),
-                            Ok(Signal::CtrlC(buffer)) if !buffer.trim().is_empty() => Input::Cleared,
-                            Ok(Signal::CtrlC(_)) => Input::Interrupted,
-                            Ok(Signal::CtrlD) => Input::Eof,
-                            Ok(_) => Input::Interrupted,
-                            Err(error) => Input::Failed(error.to_string()),
-                        };
-                        let _ = reply.send(input);
-                    }
-                    Request::ClearScreen => {
-                        let _ = editor.clear_screen();
-                    }
-                    Request::History { filter, limit, reply } => {
-                        let entries = editor
-                            .history()
-                            .search(SearchQuery::all_that_contain_rev(filter))
-                            .map(|items| items.into_iter().take(limit).map(|item| item.command_line).collect())
-                            .unwrap_or_default();
-                        let _ = reply.send(entries);
+                        Request::ClearScreen => {
+                            let _ = editor.clear_screen();
+                        }
+                        Request::History { filter, limit, reply } => {
+                            let entries = editor
+                                .history()
+                                .search(SearchQuery::all_that_contain_rev(filter))
+                                .map(|items| items.into_iter().take(limit).map(|item| item.command_line).collect())
+                                .unwrap_or_default();
+                            let _ = reply.send(entries);
+                        }
                     }
                 }
-            }
-        })?;
+            })?;
 
         let warning = started_receiver.recv().unwrap_or_default();
         Ok((Self { requests }, warning))
@@ -136,7 +147,15 @@ impl Editor {
     /// The most recent `limit` history entries that contain `filter`, newest first.
     pub async fn history(&self, filter: &str, limit: usize) -> Vec<String> {
         let (reply, response) = tokio::sync::oneshot::channel();
-        if self.requests.send(Request::History { filter: filter.to_owned(), limit, reply }).is_err() {
+        if self
+            .requests
+            .send(Request::History {
+                filter: filter.to_owned(),
+                limit,
+                reply,
+            })
+            .is_err()
+        {
             return Vec::new();
         }
         response.await.unwrap_or_default()
@@ -149,12 +168,19 @@ fn build(history: Option<PathBuf>, completion: SharedCompletion) -> (Reedline, O
     keybindings.add_binding(
         KeyModifiers::NONE,
         KeyCode::Tab,
-        ReedlineEvent::UntilFound(vec![ReedlineEvent::Menu("completion_menu".into()), ReedlineEvent::MenuNext]),
+        ReedlineEvent::UntilFound(vec![
+            ReedlineEvent::Menu("completion_menu".into()),
+            ReedlineEvent::MenuNext,
+        ]),
     );
     keybindings.add_binding(KeyModifiers::SHIFT, KeyCode::BackTab, ReedlineEvent::MenuPrevious);
     // Alt+Enter and Shift+Enter (on terminals that report it) insert a newline without running...
     for modifiers in [KeyModifiers::ALT, KeyModifiers::SHIFT] {
-        keybindings.add_binding(modifiers, KeyCode::Enter, ReedlineEvent::Edit(vec![EditCommand::InsertNewline]));
+        keybindings.add_binding(
+            modifiers,
+            KeyCode::Enter,
+            ReedlineEvent::Edit(vec![EditCommand::InsertNewline]),
+        );
     }
 
     let menu = ColumnarMenu::default().with_name("completion_menu");
@@ -163,7 +189,9 @@ fn build(history: Option<PathBuf>, completion: SharedCompletion) -> (Reedline, O
         .use_bracketed_paste(true)
         .use_kitty_keyboard_enhancement(supports_kitty_keyboard())
         .with_validator(Box::new(JsValidator))
-        .with_highlighter(Box::new(JsHighlighter { completion: Arc::clone(&completion) }))
+        .with_highlighter(Box::new(JsHighlighter {
+            completion: Arc::clone(&completion),
+        }))
         .with_completer(Box::new(JsCompleter { completion }))
         .with_menu(ReedlineMenu::EngineCompleter(Box::new(menu)))
         .with_edit_mode(Box::new(Emacs::new(keybindings)))
@@ -177,7 +205,10 @@ fn build(history: Option<PathBuf>, completion: SharedCompletion) -> (Reedline, O
         match FileBackedHistory::with_file(10_000, path.clone()) {
             Ok(history) => editor = editor.with_history(Box::new(history)),
             Err(error) => {
-                warning = Some(format!("history won't be saved: can't open {}: {error}", path.display()));
+                warning = Some(format!(
+                    "history won't be saved: can't open {}: {error}",
+                    path.display()
+                ));
             }
         }
     }
@@ -318,8 +349,28 @@ impl Highlighter for JsHighlighter {
 }
 
 const FRAMEWORK_GLOBALS: &[&str] = &[
-    "db", "cache", "config", "routes", "artisan", "crypt", "hash", "storage", "http", "queue", "redis", "fns", "table",
-    "dump", "sleep", "console", "app", "events", "notify", "notifications", "prybox", "timeit",
+    "db",
+    "cache",
+    "config",
+    "routes",
+    "artisan",
+    "crypt",
+    "hash",
+    "storage",
+    "http",
+    "queue",
+    "redis",
+    "fns",
+    "table",
+    "dump",
+    "sleep",
+    "console",
+    "app",
+    "events",
+    "notify",
+    "notifications",
+    "prybox",
+    "timeit",
 ];
 
 fn is_framework_global(data: &CompletionData, name: &str) -> bool {
@@ -331,8 +382,28 @@ fn is_framework_global(data: &CompletionData, name: &str) -> bool {
 // -------------------------------------------------------------------------------------------------
 
 const KEYWORDS: &[&str] = &[
-    "await", "const", "let", "var", "function", "async", "return", "if", "else", "for", "of", "in", "while", "new",
-    "typeof", "true", "false", "null", "undefined", "try", "catch", "throw",
+    "await",
+    "const",
+    "let",
+    "var",
+    "function",
+    "async",
+    "return",
+    "if",
+    "else",
+    "for",
+    "of",
+    "in",
+    "while",
+    "new",
+    "typeof",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "try",
+    "catch",
+    "throw",
 ];
 
 struct JsCompleter {
@@ -361,7 +432,13 @@ impl Completer for JsCompleter {
     }
 }
 
-fn suggestion(value: impl Into<String>, description: Option<String>, start: usize, end: usize, space: bool) -> Suggestion {
+fn suggestion(
+    value: impl Into<String>,
+    description: Option<String>,
+    start: usize,
+    end: usize,
+    space: bool,
+) -> Suggestion {
     Suggestion {
         value: value.into(),
         description,
@@ -391,7 +468,15 @@ fn slash_completions(data: &CompletionData, before: &str, pos: usize) -> Option<
                 data.tables
                     .iter()
                     .filter(|table| table.name.starts_with(partial))
-                    .map(|table| suggestion(table.name.clone(), Some(format!("{} columns", table.columns.len())), start, pos, false))
+                    .map(|table| {
+                        suggestion(
+                            table.name.clone(),
+                            Some(format!("{} columns", table.columns.len())),
+                            start,
+                            pos,
+                            false,
+                        )
+                    })
                     .collect(),
             )
         }
@@ -426,18 +511,32 @@ fn string_completions(data: &CompletionData, before: &str, pos: usize) -> Option
     };
 
     if callee.ends_with("db.table") || callee.ends_with("db.columns") {
-        return Some(matching(&mut data.tables.iter().map(|t| (t.name.clone(), Some("table".to_owned())))));
+        return Some(matching(
+            &mut data.tables.iter().map(|t| (t.name.clone(), Some("table".to_owned()))),
+        ));
     }
     if callee.ends_with("queue.dispatch") || callee.ends_with("queue.dispatchSync") {
-        return Some(matching(&mut data.jobs.iter().map(|job| (job.clone(), Some("job".to_owned())))));
+        return Some(matching(
+            &mut data.jobs.iter().map(|job| (job.clone(), Some("job".to_owned()))),
+        ));
     }
     if callee.ends_with("artisan") {
-        return Some(matching(&mut data.commands.iter().map(|command| (command.clone(), Some("command".to_owned())))));
+        return Some(matching(
+            &mut data
+                .commands
+                .iter()
+                .map(|command| (command.clone(), Some("command".to_owned()))),
+        ));
     }
 
     // Columns of the table this query chain started from...
     let table = query_table(data, before)?;
-    Some(matching(&mut table.columns.iter().map(|column| (column.name.clone(), Some(column.type_name.clone())))))
+    Some(matching(
+        &mut table
+            .columns
+            .iter()
+            .map(|column| (column.name.clone(), Some(column.type_name.clone()))),
+    ))
 }
 
 /// The table of the query chain the cursor is in: the last `db.books`, `db.table("books")`, or
@@ -445,7 +544,11 @@ fn string_completions(data: &CompletionData, before: &str, pos: usize) -> Option
 fn query_table<'a>(data: &'a CompletionData, before: &str) -> Option<&'a TableInfo> {
     let lexed = js::tokenize(before);
     let mut found = None;
-    let tokens: Vec<_> = lexed.tokens.iter().filter(|t| t.kind != TokenKind::Whitespace).collect();
+    let tokens: Vec<_> = lexed
+        .tokens
+        .iter()
+        .filter(|t| t.kind != TokenKind::Whitespace)
+        .collect();
     for (index, token) in tokens.iter().enumerate() {
         let text = &before[token.start..token.end];
         if token.kind == TokenKind::Ident {
@@ -478,13 +581,22 @@ fn query_table<'a>(data: &'a CompletionData, before: &str) -> Option<&'a TableIn
 
 /// After `User.factory()` (and any states), the factory's states and its own methods.
 fn factory_completions(data: &CompletionData, before: &str, pos: usize) -> Option<Vec<Suggestion>> {
-    let partial: String = before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
+    let partial: String = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     let head = before[..pos - partial.len()].strip_suffix('.')?;
     let at = head.rfind(".factory()")?;
     // Only state calls, which take no arguments, and `.count(n)` or `.state(..)`, between
     // `.factory()` and the cursor...
     let chained = |call: &str| {
-        call.is_empty() || call.ends_with("()") || ((call.starts_with("count(") || call.starts_with("state(")) && call.ends_with(')'))
+        call.is_empty()
+            || call.ends_with("()")
+            || ((call.starts_with("count(") || call.starts_with("state(")) && call.ends_with(')'))
     };
     if !head[at + ".factory()".len()..].split('.').all(chained) {
         return None;
@@ -521,12 +633,19 @@ fn member_completions(data: &CompletionData, before: &str, pos: usize) -> Vec<Su
                 .iter()
                 .filter(|(name, _)| name.starts_with(partial) && !partial.is_empty())
                 .map(|(name, _)| {
-                    let description = data.models.iter().find(|(model, _)| model == name).map(|(_, table)| format!("model, table {table}"));
+                    let description = data
+                        .models
+                        .iter()
+                        .find(|(model, _)| model == name)
+                        .map(|(_, table)| format!("model, table {table}"));
                     suggestion(name.clone(), description, start, pos, false)
                 })
                 .collect();
             suggestions.extend(
-                KEYWORDS.iter().filter(|k| k.starts_with(partial) && !partial.is_empty()).map(|k| suggestion(*k, None, start, pos, true)),
+                KEYWORDS
+                    .iter()
+                    .filter(|k| k.starts_with(partial) && !partial.is_empty())
+                    .map(|k| suggestion(*k, None, start, pos, true)),
             );
             // Models and prybox's globals first, then the script's own names and builtins...
             suggestions.sort_by_key(|s| {
@@ -547,13 +666,21 @@ fn member_completions(data: &CompletionData, before: &str, pos: usize) -> Vec<Su
             // `db.books.where(...).` ends the chain at `)`: offer query methods when a query is in play...
             let root = object.split('.').next().unwrap_or(object);
             let members: Vec<String> = if root.is_empty() {
-                if query_table(data, before).is_some() { query_methods(data) } else { Vec::new() }
+                if query_table(data, before).is_some() {
+                    query_methods(data)
+                } else {
+                    Vec::new()
+                }
             } else if object.contains('.') && query_table(data, before).is_some() {
                 query_methods(data)
             } else if root == "db" && object != "db" {
                 Vec::new()
             } else {
-                data.globals.iter().find(|(name, _)| name == root).map(|(_, members)| members.clone()).unwrap_or_default()
+                data.globals
+                    .iter()
+                    .find(|(name, _)| name == root)
+                    .map(|(_, members)| members.clone())
+                    .unwrap_or_default()
             };
             members
                 .into_iter()
@@ -566,7 +693,11 @@ fn member_completions(data: &CompletionData, before: &str, pos: usize) -> Vec<Su
 
 /// A table query's methods, which the completion index lists under `@query`.
 fn query_methods(data: &CompletionData) -> Vec<String> {
-    data.globals.iter().find(|(name, _)| name == "@query").map(|(_, members)| members.clone()).unwrap_or_default()
+    data.globals
+        .iter()
+        .find(|(name, _)| name == "@query")
+        .map(|(_, members)| members.clone())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -585,8 +716,14 @@ mod tests {
         };
         CompletionData {
             globals: vec![
-                ("db".into(), vec!["query".into(), "table".into(), "transaction".into(), "books".into()]),
-                ("@query".into(), vec!["where".into(), "whereIn".into(), "first".into(), "get".into()]),
+                (
+                    "db".into(),
+                    vec!["query".into(), "table".into(), "transaction".into(), "books".into()],
+                ),
+                (
+                    "@query".into(),
+                    vec!["where".into(), "whereIn".into(), "first".into(), "get".into()],
+                ),
                 ("cache".into(), vec!["get".into(), "put".into()]),
             ],
             tables: vec![TableInfo {
@@ -612,24 +749,60 @@ mod tests {
         let data = data();
         assert_eq!(values(&member_completions(&data, "db.q", 4)), ["query"]);
         assert_eq!(values(&member_completions(&data, "db.bo", 5)), ["books"]);
-        assert_eq!(values(&member_completions(&data, "await db.books.wh", 17)), ["where", "whereIn"]);
-        assert_eq!(values(&member_completions(&data, "db.books.where('id', 1).fi", 26)), ["first"]);
-        assert_eq!(values(&member_completions(&data, "Book.factory().", 15)), ["long", "published", "count", "create", "state"]);
-        assert_eq!(values(&member_completions(&data, "Book.factory().long().p", 23)), ["published"]);
-        assert_eq!(values(&member_completions(&data, "Book.factory().count(10).cr", 27)), ["create"]);
+        assert_eq!(
+            values(&member_completions(&data, "await db.books.wh", 17)),
+            ["where", "whereIn"]
+        );
+        assert_eq!(
+            values(&member_completions(&data, "db.books.where('id', 1).fi", 26)),
+            ["first"]
+        );
+        assert_eq!(
+            values(&member_completions(&data, "Book.factory().", 15)),
+            ["long", "published", "count", "create", "state"]
+        );
+        assert_eq!(
+            values(&member_completions(&data, "Book.factory().long().p", 23)),
+            ["published"]
+        );
+        assert_eq!(
+            values(&member_completions(&data, "Book.factory().count(10).cr", 27)),
+            ["create"]
+        );
     }
 
     #[test]
     fn completes_inside_strings() {
         let data = data();
-        assert_eq!(values(&string_completions(&data, "db.books.where(\"ti", 18).unwrap()), ["title"]);
-        assert_eq!(values(&string_completions(&data, "db.table('b", 11).unwrap()), ["books"]);
-        assert_eq!(values(&string_completions(&data, "queue.dispatch(\"Re", 18).unwrap()), ["ReindexBook"]);
-        assert_eq!(values(&string_completions(&data, "artisan(\"bo", 11).unwrap()), ["books:stats"]);
-        assert_eq!(values(&string_completions(&data, "db.table('books').where('ti", 27).unwrap()), ["title"]);
-        assert_eq!(values(&string_completions(&data, "Book.where('ti", 14).unwrap()), ["title"]);
+        assert_eq!(
+            values(&string_completions(&data, "db.books.where(\"ti", 18).unwrap()),
+            ["title"]
+        );
+        assert_eq!(
+            values(&string_completions(&data, "db.table('b", 11).unwrap()),
+            ["books"]
+        );
+        assert_eq!(
+            values(&string_completions(&data, "queue.dispatch(\"Re", 18).unwrap()),
+            ["ReindexBook"]
+        );
+        assert_eq!(
+            values(&string_completions(&data, "artisan(\"bo", 11).unwrap()),
+            ["books:stats"]
+        );
+        assert_eq!(
+            values(&string_completions(&data, "db.table('books').where('ti", 27).unwrap()),
+            ["title"]
+        );
+        assert_eq!(
+            values(&string_completions(&data, "Book.where('ti", 14).unwrap()),
+            ["title"]
+        );
         // Template literal text starts after the backtick, whatever its first character...
-        assert_eq!(values(&string_completions(&data, "db.books.where(`ti", 18).unwrap()), ["title"]);
+        assert_eq!(
+            values(&string_completions(&data, "db.books.where(`ti", 18).unwrap()),
+            ["title"]
+        );
         assert!(string_completions(&data, "`é", "`é".len()).is_none_or(|found| found.is_empty()));
     }
 

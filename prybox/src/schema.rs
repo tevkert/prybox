@@ -39,7 +39,11 @@ impl ColumnInfo {
     /// holds, and otherwise the column's own type.
     #[must_use]
     pub fn bind_type(&self) -> &str {
-        if self.holds_instants == Some(true) { SQLITE_INSTANTS } else { &self.type_name }
+        if self.holds_instants == Some(true) {
+            SQLITE_INSTANTS
+        } else {
+            &self.type_name
+        }
     }
 }
 
@@ -65,7 +69,9 @@ impl TableInfo {
     /// The column named `name`.
     #[must_use]
     pub fn column(&self, name: &str) -> Option<&ColumnInfo> {
-        self.columns.iter().find(|column| column.name.eq_ignore_ascii_case(name))
+        self.columns
+            .iter()
+            .find(|column| column.name.eq_ignore_ascii_case(name))
     }
 
     /// The single-column primary key, defaulting to `id`.
@@ -111,7 +117,11 @@ impl SchemaInfo {
 pub async fn introspect(connection: Option<&str>) -> SchemaInfo {
     match try_introspect(connection).await {
         Ok(schema) => schema,
-        Err(error) => SchemaInfo { driver: None, tables: Vec::new(), error: Some(format!("{error:#}")) },
+        Err(error) => SchemaInfo {
+            driver: None,
+            tables: Vec::new(),
+            error: Some(format!("{error:#}")),
+        },
     }
 }
 
@@ -131,10 +141,20 @@ async fn try_introspect(connection: Option<&str>) -> laravel::Result<SchemaInfo>
         .tables()
         .await?
         .into_iter()
-        .map(|table| TableInfo { name: table.name, proxy: None, columns: Vec::new(), primary_key: Vec::new(), loaded: false })
+        .map(|table| TableInfo {
+            name: table.name,
+            proxy: None,
+            columns: Vec::new(),
+            primary_key: Vec::new(),
+            loaded: false,
+        })
         .collect();
     tables.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(SchemaInfo { driver: Some(connection.driver().to_string()), tables, error: None })
+    Ok(SchemaInfo {
+        driver: Some(connection.driver().to_string()),
+        tables,
+        error: None,
+    })
 }
 
 /// One table's columns and primary key.
@@ -195,18 +215,27 @@ pub async fn sample_instants(connection: Option<&str>, table: &str, columns: &mu
     use laravel::db::sqlx::AssertSqlSafe;
 
     let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
-    let unknown: Vec<usize> = (0..columns.len()).filter(|&index| needs_sample(&columns[index])).collect();
+    let unknown: Vec<usize> = (0..columns.len())
+        .filter(|&index| needs_sample(&columns[index]))
+        .collect();
     if unknown.is_empty() {
         return;
     }
     let Ok(connection) = connect(connection) else { return };
     let names: Vec<String> = unknown.iter().map(|&index| quote(&columns[index].name)).collect();
     // By rowid, so it reads one row rather than scanning a column that is mostly NULL...
-    let sql = format!("select {} from {} order by rowid desc limit 1", names.join(", "), quote(table));
-    let Ok(Some(row)) = connection.query(AssertSqlSafe(sql)).select_one().await else { return };
+    let sql = format!(
+        "select {} from {} order by rowid desc limit 1",
+        names.join(", "),
+        quote(table)
+    );
+    let Ok(Some(row)) = connection.query(AssertSqlSafe(sql)).select_one().await else {
+        return;
+    };
     for (position, &index) in unknown.iter().enumerate() {
         if let Ok(Some(text)) = row.try_get::<Option<String>>(position) {
-            columns[index].holds_instants = Some(text.contains('T') && text.parse::<laravel::time::Timestamp>().is_ok());
+            columns[index].holds_instants =
+                Some(text.contains('T') && text.parse::<laravel::time::Timestamp>().is_ok());
         }
     }
 }

@@ -35,7 +35,9 @@ impl Prybox {
     /// Start configuring prybox. Call [`PryboxBuilder::build`] to get the service provider.
     #[must_use]
     pub fn configure() -> PryboxBuilder {
-        PryboxBuilder { config: PryboxConfig::default() }
+        PryboxBuilder {
+            config: PryboxConfig::default(),
+        }
     }
 
     /// prybox with its defaults: the `pry` command, no registered jobs or functions.
@@ -71,11 +73,15 @@ pub(crate) struct JobEntry {
 
 impl fmt::Debug for JobEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("JobEntry").field("name", &self.name).field("short_name", &self.short_name).finish()
+        f.debug_struct("JobEntry")
+            .field("name", &self.name)
+            .field("short_name", &self.short_name)
+            .finish()
     }
 }
 
-pub(crate) type CustomFn = Arc<dyn Fn(Application, Vec<Json>) -> BoxFuture<'static, laravel::Result<Json>> + Send + Sync>;
+pub(crate) type CustomFn =
+    Arc<dyn Fn(Application, Vec<Json>) -> BoxFuture<'static, laravel::Result<Json>> + Send + Sync>;
 
 /// A function registered with `with_fn` or `with_read_fn`.
 #[derive(Clone)]
@@ -192,10 +198,19 @@ impl PryboxBuilder {
     where
         J: Job + DeserializeOwned,
     {
-        let short_name = std::any::type_name::<J>().rsplit("::").next().unwrap_or(J::NAME).to_owned();
-        let dispatch: JobDispatcher = Arc::new(|payload, options| Box::pin(crate::bindings::queue::dispatch::<J>(payload, options)));
+        let short_name = std::any::type_name::<J>()
+            .rsplit("::")
+            .next()
+            .unwrap_or(J::NAME)
+            .to_owned();
+        let dispatch: JobDispatcher =
+            Arc::new(|payload, options| Box::pin(crate::bindings::queue::dispatch::<J>(payload, options)));
         self.config.jobs.retain(|job| job.name != J::NAME);
-        self.config.jobs.push(JobEntry { name: J::NAME, short_name, dispatch });
+        self.config.jobs.push(JobEntry {
+            name: J::NAME,
+            short_name,
+            dispatch,
+        });
         self
     }
 
@@ -318,7 +333,9 @@ impl PryboxBuilder {
 
     /// Finish configuring, and return the service provider to add with `with_providers`.
     pub fn build(self) -> PryboxServiceProvider {
-        PryboxServiceProvider { config: Arc::new(self.config) }
+        PryboxServiceProvider {
+            config: Arc::new(self.config),
+        }
     }
 }
 
@@ -349,7 +366,10 @@ impl ServiceProvider for PryboxServiceProvider {
     fn config(&self, _config: &mut Config, _env: &Env) {}
 
     fn register(&self, app: &mut Registrar) {
-        app.instance(Registration { config: Arc::clone(&self.config), guard_installed: OnceLock::new() });
+        app.instance(Registration {
+            config: Arc::clone(&self.config),
+            guard_installed: OnceLock::new(),
+        });
         crate::command::register(app.commands(), &self.config.command_name);
     }
 }
@@ -366,7 +386,11 @@ mod tests {
 
         let config = Prybox::configure().default_mode(Mode::DryRun).build().config;
         assert_eq!(config.starting_mode("local"), Mode::DryRun);
-        assert_eq!(config.starting_mode("production"), Mode::ReadOnly, "production starts read-only unless it's told otherwise");
+        assert_eq!(
+            config.starting_mode("production"),
+            Mode::ReadOnly,
+            "production starts read-only unless it's told otherwise"
+        );
 
         let config = Prybox::configure().production_mode(Mode::Normal).build().config;
         assert_eq!(config.starting_mode("production"), Mode::Normal);

@@ -40,7 +40,11 @@ impl User {
     /// The name to show: `user.displayName()` in prybox.
     #[prybox::expose(read_only)]
     pub fn display_name(&self) -> String {
-        if self.is_admin { format!("{} (admin)", self.name) } else { self.name.clone() }
+        if self.is_admin {
+            format!("{} (admin)", self.name)
+        } else {
+            self.name.clone()
+        }
     }
 
     /// Make the user an administrator, through the model's update.
@@ -92,7 +96,6 @@ impl UserFactory {
         self.state(move |user, _| user.name(&name))
     }
 }
-
 
 impl laravel::notification::ReceivesMail for User {
     fn mail_address(&self) -> Option<laravel::mail::Address> {

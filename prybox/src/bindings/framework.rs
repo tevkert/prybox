@@ -21,7 +21,9 @@ pub(super) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         "clock" => {
             // Milliseconds on a monotonic clock, for `timeit`...
             static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-            Ok(json!(EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0))
+            Ok(json!(
+                EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+            ))
         }
         "sleep" => {
             let millis: f64 = args.get_or(0, 0.0)?;
@@ -45,17 +47,27 @@ pub(super) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
                     let value: Option<Json> = expired_as_miss(state.in_transaction(repository.get(&key)).await)?;
                     Ok(value.unwrap_or(Json::Null))
                 }
-                "cache.has" => Ok(Json::Bool(expired_as_miss(state.in_transaction(repository.has(&key)).await)?)),
+                "cache.has" => Ok(Json::Bool(expired_as_miss(
+                    state.in_transaction(repository.has(&key)).await,
+                )?)),
                 "cache.put" => {
                     guard::check(mode, Effect::External, &format!("cache.put(\"{key}\")"))?;
                     let value = args.raw(2);
                     let seconds: i64 = args.get_or(3, 3600)?;
-                    state.in_transaction(repository.put(&key, value, SignedDuration::from_secs(seconds))).await.map_err(laravel_error)?;
+                    state
+                        .in_transaction(repository.put(&key, value, SignedDuration::from_secs(seconds)))
+                        .await
+                        .map_err(laravel_error)?;
                     Ok(Json::Bool(true))
                 }
                 _ => {
                     guard::check(mode, Effect::External, &format!("cache.forget(\"{key}\")"))?;
-                    Ok(Json::Bool(state.in_transaction(repository.forget(&key)).await.map_err(laravel_error)?))
+                    Ok(Json::Bool(
+                        state
+                            .in_transaction(repository.forget(&key))
+                            .await
+                            .map_err(laravel_error)?,
+                    ))
                 }
             }
         }
@@ -86,7 +98,9 @@ pub(super) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         "artisan" => artisan(state, args.raw(0)).await,
 
         // -- crypt & hash --------------------------------------------------------------------
-        "crypt.encrypt" => Ok(Json::String(laravel::crypt::encrypt(args.raw(0)).map_err(laravel_error)?)),
+        "crypt.encrypt" => Ok(Json::String(
+            laravel::crypt::encrypt(args.raw(0)).map_err(laravel_error)?,
+        )),
         "crypt.decrypt" => {
             let payload: String = args.get(0)?;
             laravel::crypt::decrypt::<Json>(&payload)
@@ -95,11 +109,15 @@ pub(super) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         }
         "crypt.encryptString" => {
             let value: String = args.get(0)?;
-            Ok(Json::String(laravel::crypt::encrypt_string(&value).map_err(laravel_error)?))
+            Ok(Json::String(
+                laravel::crypt::encrypt_string(&value).map_err(laravel_error)?,
+            ))
         }
         "crypt.decryptString" => {
             let payload: String = args.get(0)?;
-            Ok(Json::String(laravel::crypt::decrypt_string(&payload).map_err(laravel_error)?))
+            Ok(Json::String(
+                laravel::crypt::decrypt_string(&payload).map_err(laravel_error)?,
+            ))
         }
         "hash.make" => {
             let password: String = args.get(0)?;
@@ -179,8 +197,25 @@ fn config_value(state: &State, key: Option<&str>) -> Result<Json, HostError> {
         };
     }
     sections!(
-        app, broadcasting, cache, cloud, cors, features, filesystems, hashing, logging, mail, queue, redis, reverb, server,
-        session, slack, sms, social, workflow,
+        app,
+        broadcasting,
+        cache,
+        cloud,
+        cors,
+        features,
+        filesystems,
+        hashing,
+        logging,
+        mail,
+        queue,
+        redis,
+        reverb,
+        server,
+        session,
+        slack,
+        sms,
+        social,
+        workflow,
     );
     #[cfg(feature = "database")]
     sections!(database);
@@ -198,7 +233,9 @@ fn config_value(state: &State, key: Option<&str>) -> Result<Json, HostError> {
                     crate::debug_json::redact(&mut json);
                     json
                 }
-                None => Json::String("[hidden: prybox couldn't read this section's fields, so it can't tell which are secret]".into()),
+                None => Json::String(
+                    "[hidden: prybox couldn't read this section's fields, so it can't tell which are secret]".into(),
+                ),
             };
             tree.insert(section.name.to_owned(), json);
         }
@@ -217,14 +254,24 @@ fn config_value(state: &State, key: Option<&str>) -> Result<Json, HostError> {
                 walked.push(part);
             }
             None => {
-                let here = if walked.is_empty() { "the configuration".to_owned() } else { format!("`{}`", walked.join(".")) };
-                let keys: Vec<&String> = node.as_object().map(|fields| fields.keys().collect()).unwrap_or_default();
+                let here = if walked.is_empty() {
+                    "the configuration".to_owned()
+                } else {
+                    format!("`{}`", walked.join("."))
+                };
+                let keys: Vec<&String> = node
+                    .as_object()
+                    .map(|fields| fields.keys().collect())
+                    .unwrap_or_default();
                 return Err(HostError::new(format!(
                     "config(\"{key}\"): {here} has no `{part}`{}",
                     if keys.is_empty() {
                         String::new()
                     } else {
-                        format!(". It has: {}", keys.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", "))
+                        format!(
+                            ". It has: {}",
+                            keys.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")
+                        )
                     }
                 )));
             }
@@ -257,14 +304,24 @@ async fn artisan(state: &State, command: Json) -> Result<Json, HostError> {
 
     let arguments: Vec<String> = match command {
         Json::String(line) => split_command_line(&line)?,
-        Json::Array(parts) => parts.into_iter().map(|part| part.as_str().map_or_else(|| part.to_string(), str::to_owned)).collect(),
-        _ => return Err(HostError::kind("TypeError", "artisan() takes a command line or an array of arguments")),
+        Json::Array(parts) => parts
+            .into_iter()
+            .map(|part| part.as_str().map_or_else(|| part.to_string(), str::to_owned))
+            .collect(),
+        _ => {
+            return Err(HostError::kind(
+                "TypeError",
+                "artisan() takes a command line or an array of arguments",
+            ));
+        }
     };
     let Some(name) = arguments.first() else {
         return Err(HostError::kind("TypeError", "artisan() needs a command name"));
     };
     if name == &state.config.command_name || name == "serve" {
-        return Err(HostError::new(format!("artisan(\"{name}\") can't run from inside prybox")));
+        return Err(HostError::new(format!(
+            "artisan(\"{name}\") can't run from inside prybox"
+        )));
     }
 
     // The command runs in its own application context, outside this session's transaction...
@@ -326,7 +383,11 @@ async fn http(mode: guard::Mode, args: Args) -> Result<Json, HostError> {
     let headers: Map<String, Json> = args.get_or(3, Map::new())?;
 
     if method != "GET" {
-        guard::check(mode, Effect::Recorded, &format!("http.{}(\"{url}\")", method.to_lowercase()))?;
+        guard::check(
+            mode,
+            Effect::Recorded,
+            &format!("http.{}(\"{url}\")", method.to_lowercase()),
+        )?;
     }
 
     let mut request = match method.as_str() {
@@ -373,7 +434,10 @@ mod tests {
     #[test]
     fn splits_like_a_shell() {
         assert_eq!(split_command_line("route:list").unwrap(), ["route:list"]);
-        assert_eq!(split_command_line("greet 'Sam Rivera' --loud").unwrap(), ["greet", "Sam Rivera", "--loud"]);
+        assert_eq!(
+            split_command_line("greet 'Sam Rivera' --loud").unwrap(),
+            ["greet", "Sam Rivera", "--loud"]
+        );
         assert_eq!(split_command_line(r#"a "b \"c\"" ''"#).unwrap(), ["a", "b \"c\"", ""]);
         assert!(split_command_line("a 'b").is_err());
     }

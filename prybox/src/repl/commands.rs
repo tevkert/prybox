@@ -21,14 +21,23 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/ro", "toggle read-only mode (writes refused, transaction rolled back)"),
     ("/dry", "toggle dry-run mode (writes rolled back after each input)"),
     ("/write", "allow writes, even in production"),
-    ("/timeout", "show or set the evaluation timeout: /timeout 30, /timeout off"),
+    (
+        "/timeout",
+        "show or set the evaluation timeout: /timeout 30, /timeout off",
+    ),
     ("/table", "toggle showing arrays of rows as tables"),
     ("/copy", "copy the last result to the clipboard"),
     ("/edit", "write the next input in $EDITOR"),
     ("/vars", "list the variables you've defined"),
     ("/wtf", "show the last error with its full stack"),
-    ("/history", "show recent inputs, or those containing text: /history books"),
-    ("/timeit", "time an input: /timeit await db.books.count(), /timeit -n 10 ..."),
+    (
+        "/history",
+        "show recent inputs, or those containing text: /history books",
+    ),
+    (
+        "/timeit",
+        "time an input: /timeit await db.books.count(), /timeit -n 10 ...",
+    ),
     ("/reload", "read the database schema again"),
     ("/clear", "clear the screen"),
     ("/quit", "leave prybox (also /exit, Ctrl+C, Ctrl+D)"),
@@ -44,18 +53,29 @@ pub(crate) fn is_slash_command(input: &str) -> bool {
     if input.trim_end() == "/?" {
         return true;
     }
-    let Some(rest) = input.strip_prefix('/') else { return false };
+    let Some(rest) = input.strip_prefix('/') else {
+        return false;
+    };
     let name: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
     if name.is_empty() || !rest[name.len()..].chars().next().is_none_or(char::is_whitespace) {
         return false;
     }
-    let known = SLASH_COMMANDS.iter().chain(ALIASES).any(|(command, _)| command[1..] == name);
+    let known = SLASH_COMMANDS
+        .iter()
+        .chain(ALIASES)
+        .any(|(command, _)| command[1..] == name);
     known || !rest[name.len()..].contains('/')
 }
 
 /// Other names the commands answer to.
 const ALIASES: &[(&str, &str)] = &[
-    ("/h", ""), ("/q", ""), ("/exit", ""), ("/cls", ""), ("/readonly", ""), ("/dryrun", ""), ("/ls", ""),
+    ("/h", ""),
+    ("/q", ""),
+    ("/exit", ""),
+    ("/cls", ""),
+    ("/readonly", ""),
+    ("/dryrun", ""),
+    ("/ls", ""),
 ];
 
 /// A bare word that means a command, such as `clear` or `exit`, as its slash command.
@@ -88,10 +108,22 @@ pub(crate) struct ReplState {
     pub environment: String,
 }
 
-pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state: &mut ReplState, input: &str) -> Outcome {
+pub(crate) async fn run(
+    session: &Session,
+    editor: &super::editor::Editor,
+    state: &mut ReplState,
+    input: &str,
+) -> Outcome {
     let input = input.trim();
-    let (name, argument) = input.split_once(char::is_whitespace).map_or((input, ""), |(n, a)| (n, a.trim()));
-    let style = RenderStyle { color: palette::enabled(), auto_table: true, width: None, raw_strings: false };
+    let (name, argument) = input
+        .split_once(char::is_whitespace)
+        .map_or((input, ""), |(n, a)| (n, a.trim()));
+    let style = RenderStyle {
+        color: palette::enabled(),
+        auto_table: true,
+        width: None,
+        raw_strings: false,
+    };
 
     match name {
         "/help" | "/h" | "/?" => println!("{}{}", help(), app_help(session)),
@@ -102,7 +134,10 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
             session.load_schema().await;
             let schema = session.schema();
             if let Some(error) = &schema.error {
-                println!("{}", palette::paint(palette::WARNING, format!("The schema couldn't be read: {error}")));
+                println!(
+                    "{}",
+                    palette::paint(palette::WARNING, format!("The schema couldn't be read: {error}"))
+                );
             }
             let rows: Vec<Json> = schema
                 .tables
@@ -131,7 +166,10 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
             session.load_schema().await;
             let schema = session.schema();
             match schema.table(argument) {
-                None => println!("{}", palette::paint(palette::ERROR, format!("No table named `{argument}`."))),
+                None => println!(
+                    "{}",
+                    palette::paint(palette::ERROR, format!("No table named `{argument}`."))
+                ),
                 Some(table) => {
                     let rows: Vec<Json> = table
                         .columns
@@ -160,7 +198,9 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
         "/models" => {
             let models = session.models();
             if models.is_empty() {
-                println!("No models. Add `prybox::discover!();` to src/lib.rs or src/main.rs (`cargo prybox install` does it for you).");
+                println!(
+                    "No models. Add `prybox::discover!();` to src/lib.rs or src/main.rs (`cargo prybox install` does it for you)."
+                );
             } else {
                 let factories = session.factories();
                 let scopes = session.scopes();
@@ -178,7 +218,13 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
                     })
                     .collect();
                 println!("{}", output::table(&rows, None, &style));
-                println!("{}", palette::paint(palette::MUTED, "Writes go through the model: hooks and events run, and passwords are hashed."));
+                println!(
+                    "{}",
+                    palette::paint(
+                        palette::MUTED,
+                        "Writes go through the model: hooks and events run, and passwords are hashed."
+                    )
+                );
             }
         }
 
@@ -193,7 +239,11 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
                         let params = if function.source == "with_fn" {
                             "(...)".to_owned()
                         } else {
-                            let list: Vec<String> = function.params.iter().map(|(name, ty)| format!("{name}: {ty}")).collect();
+                            let list: Vec<String> = function
+                                .params
+                                .iter()
+                                .map(|(name, ty)| format!("{name}: {ty}"))
+                                .collect();
                             format!("({})", list.join(", "))
                         };
                         json!({
@@ -210,11 +260,19 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
         "/jobs" => {
             let jobs = session.jobs();
             if jobs.is_empty() {
-                println!("No jobs. Add `prybox::discover!();` to src/lib.rs or src/main.rs (`cargo prybox install` does it for you).");
+                println!(
+                    "No jobs. Add `prybox::discover!();` to src/lib.rs or src/main.rs (`cargo prybox install` does it for you)."
+                );
             } else {
-                let rows: Vec<Json> = jobs.iter().map(|(job, name)| json!({ "job": job, "queue name": name })).collect();
+                let rows: Vec<Json> = jobs
+                    .iter()
+                    .map(|(job, name)| json!({ "job": job, "queue name": name }))
+                    .collect();
                 println!("{}", output::table(&rows, None, &style));
-                println!("Dispatch with queue.dispatch(\"{}\", {{ ... }}) or queue.dispatchSync(...); give model fields as keys.", jobs[0].0);
+                println!(
+                    "Dispatch with queue.dispatch(\"{}\", {{ ... }}) or queue.dispatchSync(...); give model fields as keys.",
+                    jobs[0].0
+                );
             }
         }
 
@@ -234,13 +292,20 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
 
         // Leaving a mode returns to normal, except in production, where writes take `/write`...
         "/ro" | "/readonly" | "/dry" | "/dryrun" => {
-            let toggled = if matches!(name, "/ro" | "/readonly") { Mode::ReadOnly } else { Mode::DryRun };
+            let toggled = if matches!(name, "/ro" | "/readonly") {
+                Mode::ReadOnly
+            } else {
+                Mode::DryRun
+            };
             let mode = match (session.mode() == toggled, state.environment == "production") {
                 (false, _) => toggled,
                 (true, false) => Mode::Normal,
                 (true, true) if toggled == Mode::DryRun => Mode::ReadOnly,
                 (true, true) => {
-                    println!("{}", palette::paint(palette::WARNING, "This is production: allow writes with /write."));
+                    println!(
+                        "{}",
+                        palette::paint(palette::WARNING, "This is production: allow writes with /write.")
+                    );
                     return Outcome::Continue;
                 }
             };
@@ -261,7 +326,11 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
                 session.set_timeout(None);
                 println!("Evaluations have no timeout.");
             }
-            seconds => match seconds.trim_end_matches('s').parse::<f64>().map(|seconds| (seconds, crate::engine::timeout_from_seconds(seconds))) {
+            seconds => match seconds
+                .trim_end_matches('s')
+                .parse::<f64>()
+                .map(|seconds| (seconds, crate::engine::timeout_from_seconds(seconds)))
+            {
                 Ok((seconds, Ok(Some(timeout)))) => {
                     session.set_timeout(Some(timeout));
                     println!("Evaluations time out after {seconds}s.");
@@ -272,7 +341,10 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
 
         "/table" => {
             state.auto_table = !state.auto_table;
-            println!("Arrays of rows show as {}.", if state.auto_table { "tables" } else { "JSON" });
+            println!(
+                "Arrays of rows show as {}.",
+                if state.auto_table { "tables" } else { "JSON" }
+            );
         }
 
         "/copy" => match &state.last_output {
@@ -284,11 +356,18 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
         },
 
         "/edit" => {
-            let initial = if argument.is_empty() { state.last_input.clone().unwrap_or_default() } else { argument.to_owned() };
+            let initial = if argument.is_empty() {
+                state.last_input.clone().unwrap_or_default()
+            } else {
+                argument.to_owned()
+            };
             match edit(&initial).await {
                 Ok(text) if text.trim().is_empty() => println!("Nothing to run."),
                 Ok(text) => {
-                    println!("{}", palette::paint(palette::MUTED, "Review the script, then press Enter to run it."));
+                    println!(
+                        "{}",
+                        palette::paint(palette::MUTED, "Review the script, then press Enter to run it.")
+                    );
                     return Outcome::Prefill(text.trim_end().to_owned());
                 }
                 Err(error) => println!("{}", palette::paint(palette::ERROR, error)),
@@ -298,10 +377,18 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
         "/vars" | "/ls" => {
             let variables = session.user_variables().await;
             if variables.is_empty() {
-                println!("{}", palette::paint(palette::MUTED, "No variables yet. `_` holds the last result and `_e` the last error."));
+                println!(
+                    "{}",
+                    palette::paint(
+                        palette::MUTED,
+                        "No variables yet. `_` holds the last result and `_e` the last error."
+                    )
+                );
             } else {
-                let rows: Vec<Json> =
-                    variables.into_iter().map(|(name, kind, value)| json!({ "name": name, "type": kind, "value": value })).collect();
+                let rows: Vec<Json> = variables
+                    .into_iter()
+                    .map(|(name, kind, value)| json!({ "name": name, "type": kind, "value": value }))
+                    .collect();
                 println!("{}", output::table(&rows, None, &style));
             }
         }
@@ -359,7 +446,10 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
             let summary = if runs == 1 {
                 format!("took {total:.3} ms")
             } else {
-                format!("{runs} runs: avg {:.3} ms, min {min:.3} ms, max {max:.3} ms", total / runs as f64)
+                format!(
+                    "{runs} runs: avg {:.3} ms, min {min:.3} ms, max {max:.3} ms",
+                    total / runs as f64
+                )
             };
             println!("{}", palette::paint(palette::MUTED, summary));
         }
@@ -374,7 +464,13 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
         },
 
         other => {
-            println!("{}", palette::paint(palette::ERROR, format!("Unknown command `{other}`. Type /help for the list.")));
+            println!(
+                "{}",
+                palette::paint(
+                    palette::ERROR,
+                    format!("Unknown command `{other}`. Type /help for the list.")
+                )
+            );
         }
     }
 
@@ -384,10 +480,12 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
 /// `-n RUNS` or `--num=RUNS` before the code, defaulting to one run.
 fn parse_timeit(argument: &str) -> (usize, &str) {
     let argument = argument.trim();
-    let runs_and_rest = argument
-        .strip_prefix("-n")
-        .map(str::trim_start)
-        .or_else(|| argument.strip_prefix("--num=").or_else(|| argument.strip_prefix("--num")).map(str::trim_start));
+    let runs_and_rest = argument.strip_prefix("-n").map(str::trim_start).or_else(|| {
+        argument
+            .strip_prefix("--num=")
+            .or_else(|| argument.strip_prefix("--num"))
+            .map(str::trim_start)
+    });
     if let Some(rest) = runs_and_rest {
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
         if let Ok(runs) = digits.parse::<usize>() {
@@ -399,10 +497,22 @@ fn parse_timeit(argument: &str) -> (usize, &str) {
 
 fn announce_mode(mode: Mode, environment: &str) {
     match mode {
-        Mode::ReadOnly => println!("{}", palette::paint(palette::SAFE, "Read-only: writes are refused, and each input's transaction rolls back.")),
-        Mode::DryRun => println!("{}", palette::paint(palette::WARNING, "Dry run: database writes roll back after each input.")),
+        Mode::ReadOnly => println!(
+            "{}",
+            palette::paint(
+                palette::SAFE,
+                "Read-only: writes are refused, and each input's transaction rolls back."
+            )
+        ),
+        Mode::DryRun => println!(
+            "{}",
+            palette::paint(palette::WARNING, "Dry run: database writes roll back after each input.")
+        ),
         Mode::Normal if environment == "production" => {
-            println!("{}", palette::paint(palette::ERROR, "Writes are enabled against PRODUCTION."));
+            println!(
+                "{}",
+                palette::paint(palette::ERROR, "Writes are enabled against PRODUCTION.")
+            );
         }
         Mode::Normal => println!("Writes are enabled."),
     }
@@ -415,8 +525,12 @@ fn copy_to_clipboard(text: &str) -> &'static str {
     print!("\u{1b}]52;c;{encoded}\u{7}");
     let _ = std::io::stdout().flush();
 
-    let commands: &[(&str, &[&str])] =
-        &[("pbcopy", &[]), ("wl-copy", &[]), ("xclip", &["-selection", "clipboard"]), ("xsel", &["--clipboard", "--input"])];
+    let commands: &[(&str, &[&str])] = &[
+        ("pbcopy", &[]),
+        ("wl-copy", &[]),
+        ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--input"]),
+    ];
     for (program, args) in commands {
         let child = std::process::Command::new(program)
             .args(*args)
@@ -440,7 +554,11 @@ fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let b = [chunk[0], chunk.get(1).copied().unwrap_or(0), chunk.get(2).copied().unwrap_or(0)];
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
         let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
         for i in 0..4 {
             if i <= chunk.len() {
@@ -457,13 +575,18 @@ fn base64(bytes: &[u8]) -> String {
 async fn edit(initial: &str) -> Result<String, String> {
     let path = std::env::temp_dir().join(format!("prybox-{}.js", std::process::id()));
     std::fs::write(&path, initial).map_err(|error| format!("can't write {}: {error}", path.display()))?;
-    let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| "vi".into());
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "vi".into());
 
     let script_path = path.clone();
     let status = tokio::task::spawn_blocking(move || {
         let mut parts = editor.split_whitespace();
         let program = parts.next().unwrap_or("vi").to_owned();
-        std::process::Command::new(program).args(parts).arg(&script_path).status()
+        std::process::Command::new(program)
+            .args(parts)
+            .arg(&script_path)
+            .status()
     })
     .await
     .map_err(|error| error.to_string())?
@@ -495,26 +618,49 @@ fn app_help(session: &Session) -> String {
     if !models.is_empty() {
         lines.push(format!("  models         {}   (/models)", list(models)));
     }
-    let functions: Vec<String> = session.functions().iter().map(|function| function.name.clone()).collect();
+    let functions: Vec<String> = session
+        .functions()
+        .iter()
+        .map(|function| function.name.clone())
+        .collect();
     if !functions.is_empty() {
         lines.push(format!("  functions      {}   (/fns)", list(functions)));
     }
     let jobs: Vec<String> = session.jobs().into_iter().map(|(short_name, _)| short_name).collect();
     if !jobs.is_empty() {
-        lines.push(format!("  jobs           {}   queue.dispatch(\"Name\", {{ .. }})", list(jobs)));
+        lines.push(format!(
+            "  jobs           {}   queue.dispatch(\"Name\", {{ .. }})",
+            list(jobs)
+        ));
     }
-    let events: Vec<String> = crate::events::events().iter().map(|event| event.name.to_owned()).collect();
+    let events: Vec<String> = crate::events::events()
+        .iter()
+        .map(|event| event.name.to_owned())
+        .collect();
     if !events.is_empty() {
-        lines.push(format!("  events         {}   events.dispatch(\"Name\", {{ .. }})", list(events)));
+        lines.push(format!(
+            "  events         {}   events.dispatch(\"Name\", {{ .. }})",
+            list(events)
+        ));
     }
-    let notifications: Vec<String> = crate::events::notifications().iter().map(|n| n.name.to_owned()).collect();
+    let notifications: Vec<String> = crate::events::notifications()
+        .iter()
+        .map(|n| n.name.to_owned())
+        .collect();
     if !notifications.is_empty() {
-        lines.push(format!("  notifications  {}   notify(user, \"Name\", {{ .. }})", list(notifications)));
+        lines.push(format!(
+            "  notifications  {}   notify(user, \"Name\", {{ .. }})",
+            list(notifications)
+        ));
     }
     if lines.is_empty() {
         return String::new();
     }
-    format!("{}\n{}\n  Everything at once, as JSON: await prybox.describe()\n", heading("In this app"), lines.join("\n"))
+    format!(
+        "{}\n{}\n  Everything at once, as JSON: await prybox.describe()\n",
+        heading("In this app"),
+        lines.join("\n")
+    )
 }
 
 fn help() -> String {
@@ -523,7 +669,10 @@ fn help() -> String {
     out.push_str(&heading("Commands"));
     out.push('\n');
     for (name, description) in SLASH_COMMANDS {
-        out.push_str(&format!("  {} {description}\n", palette::paint(palette::ACCENT, format!("{name:<10}"))));
+        out.push_str(&format!(
+            "  {} {description}\n",
+            palette::paint(palette::ACCENT, format!("{name:<10}"))
+        ));
     }
     out.push('\n');
     out.push_str(&heading("Scripting (JavaScript with top-level await)"));

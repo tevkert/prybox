@@ -46,16 +46,63 @@ pub struct Token {
 }
 
 const KEYWORDS: &[&str] = &[
-    "async", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
-    "else", "export", "extends", "finally", "for", "function", "if", "import", "in", "instanceof", "let", "new", "of",
-    "return", "static", "super", "switch", "this", "throw", "try", "typeof", "var", "void", "while", "with", "yield",
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "export",
+    "extends",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "import",
+    "in",
+    "instanceof",
+    "let",
+    "new",
+    "of",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
 ];
 
 const LITERALS: &[&str] = &["true", "false", "null", "undefined", "NaN", "Infinity"];
 
 /// Keywords after which a `/` starts a regular expression rather than a division.
 const REGEX_PRECEDING_KEYWORDS: &[&str] = &[
-    "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "await",
+    "return",
+    "typeof",
+    "instanceof",
+    "in",
+    "of",
+    "new",
+    "delete",
+    "void",
+    "throw",
+    "case",
+    "do",
+    "else",
+    "await",
     "yield",
 ];
 
@@ -86,7 +133,14 @@ pub fn tokenize(source: &str) -> Lexed {
     // Whether a `/` here would start a regex, based on the previous significant token...
     let mut regex_allowed = true;
 
-    let push = |lexed: &mut Lexed, kind, start, end, depth| lexed.tokens.push(Token { kind, start, end, depth });
+    let push = |lexed: &mut Lexed, kind, start, end, depth| {
+        lexed.tokens.push(Token {
+            kind,
+            start,
+            end,
+            depth,
+        })
+    };
 
     while i < bytes.len() {
         let depth = stack.iter().filter(|c| **c != '`').count();
@@ -332,9 +386,37 @@ pub fn is_complete(source: &str) -> bool {
             let op = &source[token.start..token.end];
             !matches!(
                 op,
-                "," | "." | "?." | "=>" | "=" | "+" | "-" | "*" | "/" | "%" | "**" | "&&" | "||" | "??" | "&" | "|"
-                    | "^" | "<" | ">" | "<=" | ">=" | "==" | "===" | "!=" | "!==" | "?" | ":" | "+=" | "-=" | "*="
-                    | "/=" | "!"
+                "," | "."
+                    | "?."
+                    | "=>"
+                    | "="
+                    | "+"
+                    | "-"
+                    | "*"
+                    | "/"
+                    | "%"
+                    | "**"
+                    | "&&"
+                    | "||"
+                    | "??"
+                    | "&"
+                    | "|"
+                    | "^"
+                    | "<"
+                    | ">"
+                    | "<="
+                    | ">="
+                    | "=="
+                    | "==="
+                    | "!="
+                    | "!=="
+                    | "?"
+                    | ":"
+                    | "+="
+                    | "-="
+                    | "*="
+                    | "/="
+                    | "!"
             )
         }
         _ => true,
@@ -433,7 +515,11 @@ pub fn guard_line_starts(source: &str) -> String {
 
         let text = &source[token.start..token.end];
         if token.depth == 0 && token.kind == TokenKind::Punct {
-            let word = |token: Option<&Token>| token.filter(|t| t.kind == TokenKind::Keyword).map(|t| &source[t.start..t.end]);
+            let word = |token: Option<&Token>| {
+                token
+                    .filter(|t| t.kind == TokenKind::Keyword)
+                    .map(|t| &source[t.start..t.end])
+            };
             let control = matches!(word(previous), Some("if" | "for" | "while" | "with"))
                 || (word(previous) == Some("await") && word(before_previous) == Some("for"));
             if text == "(" && control {
@@ -524,7 +610,10 @@ const fn is_ident_part(c: u8) -> bool {
 }
 
 const fn is_operator(c: u8) -> bool {
-    matches!(c, b'=' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'!' | b'<' | b'>' | b'?' | b'.' | b':')
+    matches!(
+        c,
+        b'=' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'!' | b'<' | b'>' | b'?' | b'.' | b':'
+    )
 }
 
 #[cfg(test)]
@@ -582,13 +671,22 @@ mod tests {
     #[test]
     fn relaxes_only_top_level_declarations() {
         assert_eq!(relax_top_level_declarations("let a = 1"), "var a = 1");
-        assert_eq!(relax_top_level_declarations("const b = 2; let c = 3"), "var   b = 2; var c = 3");
+        assert_eq!(
+            relax_top_level_declarations("const b = 2; let c = 3"),
+            "var   b = 2; var c = 3"
+        );
         assert_eq!(
             relax_top_level_declarations("function f() { let x = 1; return x }"),
             "function f() { let x = 1; return x }"
         );
-        assert_eq!(relax_top_level_declarations("for (let i = 0; i < 3; i++) {}"), "for (let i = 0; i < 3; i++) {}");
-        assert_eq!(relax_top_level_declarations("const { a, b } = obj"), "var   { a, b } = obj");
+        assert_eq!(
+            relax_top_level_declarations("for (let i = 0; i < 3; i++) {}"),
+            "for (let i = 0; i < 3; i++) {}"
+        );
+        assert_eq!(
+            relax_top_level_declarations("const { a, b } = obj"),
+            "var   { a, b } = obj"
+        );
         assert_eq!(relax_top_level_declarations("'let x = 1'"), "'let x = 1'");
         assert_eq!(relax_top_level_declarations("let = 5"), "let = 5");
         assert_eq!(relax_top_level_declarations("x = 1\nconst y = 2"), "x = 1\nvar   y = 2");
@@ -600,7 +698,10 @@ mod tests {
             guard_line_starts("await f({ a: 1 })\n(await g()).x"),
             "await f({ a: 1 });\n(await g()).x"
         );
-        assert_eq!(guard_line_starts("const a = b\n[1, 2].map(x => x)"), "const a = b;\n[1, 2].map(x => x)");
+        assert_eq!(
+            guard_line_starts("const a = b\n[1, 2].map(x => x)"),
+            "const a = b;\n[1, 2].map(x => x)"
+        );
         assert_eq!(guard_line_starts("x // note\n(y)"), "x; // note\n(y)");
         // Not between continued expressions, inside brackets, or after keywords...
         assert_eq!(guard_line_starts("foo(\n  (1)\n)"), "foo(\n  (1)\n)");
@@ -609,9 +710,18 @@ mod tests {
         assert_eq!(guard_line_starts("a; (b)"), "a; (b)");
         assert_eq!(guard_line_starts("f()\n.then(x)"), "f()\n.then(x)");
         // ...or after a control statement's condition, which the next line's statement belongs to.
-        assert_eq!(guard_line_starts("if (false)\n  (ran = true)"), "if (false)\n  (ran = true)");
-        assert_eq!(guard_line_starts("while (next())\n  [a, b] = [b, a]"), "while (next())\n  [a, b] = [b, a]");
-        assert_eq!(guard_line_starts("for await (const x of xs)\n  (seen.push(x))"), "for await (const x of xs)\n  (seen.push(x))");
+        assert_eq!(
+            guard_line_starts("if (false)\n  (ran = true)"),
+            "if (false)\n  (ran = true)"
+        );
+        assert_eq!(
+            guard_line_starts("while (next())\n  [a, b] = [b, a]"),
+            "while (next())\n  [a, b] = [b, a]"
+        );
+        assert_eq!(
+            guard_line_starts("for await (const x of xs)\n  (seen.push(x))"),
+            "for await (const x of xs)\n  (seen.push(x))"
+        );
         assert_eq!(guard_line_starts("if (a) f(b)\n(c)"), "if (a) f(b);\n(c)");
     }
 

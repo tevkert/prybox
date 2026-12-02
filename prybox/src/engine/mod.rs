@@ -43,12 +43,18 @@ pub struct HostError {
 impl HostError {
     /// A plain `Error`.
     pub fn new(message: impl Into<String>) -> Self {
-        Self { kind: "Error".into(), message: message.into() }
+        Self {
+            kind: "Error".into(),
+            message: message.into(),
+        }
     }
 
     /// An error with its own JavaScript `name`.
     pub fn kind(kind: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { kind: kind.into(), message: message.into() }
+        Self {
+            kind: kind.into(),
+            message: message.into(),
+        }
     }
 }
 
@@ -160,7 +166,10 @@ impl EvalError {
     pub fn message(&self) -> String {
         match self {
             Self::Thrown { message, .. } => message.clone(),
-            Self::Timeout(limit) => format!("the script ran longer than its {} timeout and was cancelled", human(*limit)),
+            Self::Timeout(limit) => format!(
+                "the script ran longer than its {} timeout and was cancelled",
+                human(*limit)
+            ),
             Self::Cancelled => "the evaluation was cancelled".into(),
             Self::Engine(message) => message.clone(),
         }
@@ -186,7 +195,11 @@ impl std::error::Error for EvalError {}
 
 fn human(duration: Duration) -> String {
     let millis = duration.as_millis();
-    if millis % 1000 == 0 { format!("{}s", millis / 1000) } else { format!("{millis}ms") }
+    if millis % 1000 == 0 {
+        format!("{}s", millis / 1000)
+    } else {
+        format!("{millis}ms")
+    }
 }
 
 /// How to evaluate one input.
@@ -324,7 +337,9 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { memory: 1024 * 1024 * 1024 }
+        Self {
+            memory: 1024 * 1024 * 1024,
+        }
     }
 }
 
@@ -342,63 +357,77 @@ impl Engine {
 
         let interrupt = Arc::new(Interrupt::default());
         let handler = Arc::clone(&interrupt);
-        runtime.set_interrupt_handler(Some(Box::new(move || handler.should_interrupt()))).await;
+        runtime
+            .set_interrupt_handler(Some(Box::new(move || handler.should_interrupt())))
+            .await;
 
-        let context = AsyncContext::full(&runtime).await.map_err(|error| EvalError::Engine(error.to_string()))?;
+        let context = AsyncContext::full(&runtime)
+            .await
+            .map_err(|error| EvalError::Engine(error.to_string()))?;
         let features = serde_json::to_string(features).unwrap_or_else(|_| "[]".into());
 
-        let loaded: Result<(), String> = context.with(|ctx: Ctx<'_>| {
-            let globals = ctx.globals();
+        let loaded: Result<(), String> = context
+            .with(|ctx: Ctx<'_>| {
+                let globals = ctx.globals();
 
-            let call_host = Arc::clone(&host);
-            let call_interrupt = Arc::clone(&interrupt);
-            let call = Func::from(Async(move |name: String, args: String| {
-                let host = Arc::clone(&call_host);
-                let interrupt = Arc::clone(&call_interrupt);
-                async move {
-                    // A call belongs to the evaluation that made it, and gives up when that one
-                    // ends, rather than run in a later one...
-                    if !interrupt.running.load(Ordering::SeqCst) || interrupt.aborting.load(Ordering::SeqCst) {
-                        return Ok::<_, rquickjs::Error>(ABANDONED.to_owned());
+                let call_host = Arc::clone(&host);
+                let call_interrupt = Arc::clone(&interrupt);
+                let call = Func::from(Async(move |name: String, args: String| {
+                    let host = Arc::clone(&call_host);
+                    let interrupt = Arc::clone(&call_interrupt);
+                    async move {
+                        // A call belongs to the evaluation that made it, and gives up when that one
+                        // ends, rather than run in a later one...
+                        if !interrupt.running.load(Ordering::SeqCst) || interrupt.aborting.load(Ordering::SeqCst) {
+                            return Ok::<_, rquickjs::Error>(ABANDONED.to_owned());
+                        }
+                        let mut generation = interrupt.generation.subscribe();
+                        let started = *generation.borrow_and_update();
+                        let args = match serde_json::from_str::<Vec<Json>>(&args) {
+                            Ok(args) => args,
+                            Err(error) => {
+                                return Ok(envelope(Err(HostError::new(format!("invalid arguments: {error}")))));
+                            }
+                        };
+                        tokio::select! {
+                            result = host.call(name, args) => Ok(envelope(result)),
+                            _ = generation.wait_for(|current| *current != started) => Ok(ABANDONED.to_owned()),
+                        }
                     }
-                    let mut generation = interrupt.generation.subscribe();
-                    let started = *generation.borrow_and_update();
-                    let args = match serde_json::from_str::<Vec<Json>>(&args) {
-                        Ok(args) => args,
-                        Err(error) => return Ok(envelope(Err(HostError::new(format!("invalid arguments: {error}"))))),
-                    };
-                    tokio::select! {
-                        result = host.call(name, args) => Ok(envelope(result)),
-                        _ = generation.wait_for(|current| *current != started) => Ok(ABANDONED.to_owned()),
-                    }
-                }
-            }));
-            globals.set("__prybox_call", call).map_err(|error| error.to_string())?;
+                }));
+                globals.set("__prybox_call", call).map_err(|error| error.to_string())?;
 
-            let log_host = Arc::clone(&host);
-            let log = Func::from(move |level: String, message: String| {
-                log_host.log(LogLevel::parse(&level), message);
-            });
-            globals.set("__prybox_log", log).map_err(|error| error.to_string())?;
-            globals.set("__prybox_features", features).map_err(|error| error.to_string())?;
+                let log_host = Arc::clone(&host);
+                let log = Func::from(move |level: String, message: String| {
+                    log_host.log(LogLevel::parse(&level), message);
+                });
+                globals.set("__prybox_log", log).map_err(|error| error.to_string())?;
+                globals
+                    .set("__prybox_features", features)
+                    .map_err(|error| error.to_string())?;
 
-            let mut options = EvalOptions::default();
-            options.global = true;
-            options.filename = Some("<prybox:prelude>".into());
-            ctx.eval_with_options::<(), _>(PRELUDE, options)
-                .catch(&ctx)
-                .map_err(|error| format!("the prybox prelude failed to load: {error}"))?;
+                let mut options = EvalOptions::default();
+                options.global = true;
+                options.filename = Some("<prybox:prelude>".into());
+                ctx.eval_with_options::<(), _>(PRELUDE, options)
+                    .catch(&ctx)
+                    .map_err(|error| format!("the prybox prelude failed to load: {error}"))?;
 
-            // Hide the raw bridge from user code; the prelude captured it already...
-            let _ = globals.remove("__prybox_call");
-            let _ = globals.remove("__prybox_log");
+                // Hide the raw bridge from user code; the prelude captured it already...
+                let _ = globals.remove("__prybox_call");
+                let _ = globals.remove("__prybox_log");
 
-            Ok(())
-        })
-        .await;
+                Ok(())
+            })
+            .await;
         loaded.map_err(EvalError::Engine)?;
 
-        Ok(Self { runtime, context, interrupt, host })
+        Ok(Self {
+            runtime,
+            context,
+            interrupt,
+            host,
+        })
     }
 
     /// Evaluate `source` as a script with top-level `await`, and return its last expression's
@@ -447,8 +476,15 @@ impl Engine {
             // The script's own value was ready; only what it didn't await was cut short, as a
             // losing `sleep` in a `Promise.race` would be. The value stands...
             (Ok(output), _) if settled.is_err() || timed_out || was_cancelled => {
-                let why = if was_cancelled || settled == Err(Stop::Cancelled) { "cancelled" } else { "stopped by the timeout" };
-                self.host.log(LogLevel::Warn, format!("work the script didn't await was {why}; the result is the script's own"));
+                let why = if was_cancelled || settled == Err(Stop::Cancelled) {
+                    "cancelled"
+                } else {
+                    "stopped by the timeout"
+                };
+                self.host.log(
+                    LogLevel::Warn,
+                    format!("work the script didn't await was {why}; the result is the script's own"),
+                );
                 Ok(output)
             }
             (result, _) => result,
@@ -460,8 +496,13 @@ impl Engine {
     /// never settle, so no continuation of the script runs later.
     async fn abandon_leftovers(&self) {
         self.interrupt.aborting.store(true, Ordering::SeqCst);
-        self.interrupt.generation.send_modify(|generation| *generation = generation.wrapping_add(1));
-        if tokio::time::timeout(Duration::from_secs(5), self.settle()).await.is_err() {
+        self.interrupt
+            .generation
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        if tokio::time::timeout(Duration::from_secs(5), self.settle())
+            .await
+            .is_err()
+        {
             tracing::warn!("prybox: an evaluation's leftover work didn't stop within 5s");
         }
         self.interrupt.aborting.store(false, Ordering::SeqCst);
@@ -486,44 +527,62 @@ impl Engine {
     }
 
     async fn evaluate(&self, source: String) -> Result<Output, EvalError> {
-        let result = self.context.async_with(async |ctx: Ctx<'_>| {
-            let mut options = EvalOptions::default();
-            options.global = true;
-            options.strict = false;
-            options.promise = true;
-            options.filename = Some("<prybox>".into());
+        let result = self
+            .context
+            .async_with(async |ctx: Ctx<'_>| {
+                let mut options = EvalOptions::default();
+                options.global = true;
+                options.strict = false;
+                options.promise = true;
+                options.filename = Some("<prybox>".into());
 
-            let prybox: Object = ctx.globals().get("__prybox").catch(&ctx).map_err(caught)?;
-            let promise: Promise = ctx.eval_with_options(source, options).catch(&ctx).map_err(|error| remember_error(&prybox, error))?;
-            let completion: Object = promise.into_future::<Object>().await.catch(&ctx).map_err(|error| remember_error(&prybox, error))?;
-            let mut value: Value = completion.get("value").catch(&ctx).map_err(caught)?;
-            // A promise left as the last value is awaited, so `db.books.count()` shows the count
-            // even without `await`...
-            if let Some(promise) = value.as_promise().cloned() {
-                value = promise.into_future::<Value>().await.catch(&ctx).map_err(|error| remember_error(&prybox, error))?;
-            }
-            if value.is_undefined() {
-                return Ok(Output::Undefined);
-            }
+                let prybox: Object = ctx.globals().get("__prybox").catch(&ctx).map_err(caught)?;
+                let promise: Promise = ctx
+                    .eval_with_options(source, options)
+                    .catch(&ctx)
+                    .map_err(|error| remember_error(&prybox, error))?;
+                let completion: Object = promise
+                    .into_future::<Object>()
+                    .await
+                    .catch(&ctx)
+                    .map_err(|error| remember_error(&prybox, error))?;
+                let mut value: Value = completion.get("value").catch(&ctx).map_err(caught)?;
+                // A promise left as the last value is awaited, so `db.books.count()` shows the count
+                // even without `await`...
+                if let Some(promise) = value.as_promise().cloned() {
+                    value = promise
+                        .into_future::<Value>()
+                        .await
+                        .catch(&ctx)
+                        .map_err(|error| remember_error(&prybox, error))?;
+                }
+                if value.is_undefined() {
+                    return Ok(Output::Undefined);
+                }
 
-            // ...and the value as `_`...
-            if let Ok(remember) = prybox.get::<_, Function>("remember") {
-                let _ = remember.call::<_, ()>((value.clone(),));
-            }
-            let serialize: Function = prybox.get("serialize").catch(&ctx).map_err(caught)?;
-            let json: String = serialize.call((value,)).catch(&ctx).map_err(caught)?;
-            parse_output(&json)
-        })
-        .await;
+                // ...and the value as `_`...
+                if let Ok(remember) = prybox.get::<_, Function>("remember") {
+                    let _ = remember.call::<_, ()>((value.clone(),));
+                }
+                let serialize: Function = prybox.get("serialize").catch(&ctx).map_err(caught)?;
+                let json: String = serialize.call((value,)).catch(&ctx).map_err(caught)?;
+                parse_output(&json)
+            })
+            .await;
         match result {
             Ok(result) => result,
             // A queued job, such as a `queueMicrotask` callback, threw: report what it threw...
             Err(job_error) => {
                 self.context
                     .with(|ctx: Ctx<'_>| {
-                        let fallback =
-                            || EvalError::Thrown { name: "UnhandledRejection".into(), message: job_error.to_string(), stack: None };
-                        let Ok(thrown) = job_error.into_value(&ctx) else { return Err(fallback()) };
+                        let fallback = || EvalError::Thrown {
+                            name: "UnhandledRejection".into(),
+                            message: job_error.to_string(),
+                            stack: None,
+                        };
+                        let Ok(thrown) = job_error.into_value(&ctx) else {
+                            return Err(fallback());
+                        };
                         let error = match thrown.clone().into_exception() {
                             Some(exception) => CaughtError::Exception(exception),
                             None => CaughtError::Value(thrown),
@@ -541,13 +600,14 @@ impl Engine {
     /// Call one of the prelude's internal functions with a JSON string, and return its result.
     pub(crate) async fn internal(&self, function: &str, argument: String) -> Result<Option<String>, EvalError> {
         let function = function.to_owned();
-        self.context.with(|ctx: Ctx<'_>| {
-            let prybox: Object = ctx.globals().get("__prybox").catch(&ctx).map_err(caught)?;
-            let callable: Function = prybox.get(function.as_str()).catch(&ctx).map_err(caught)?;
-            let result: Option<String> = callable.call((argument,)).catch(&ctx).map_err(caught)?;
-            Ok(result)
-        })
-        .await
+        self.context
+            .with(|ctx: Ctx<'_>| {
+                let prybox: Object = ctx.globals().get("__prybox").catch(&ctx).map_err(caught)?;
+                let callable: Function = prybox.get(function.as_str()).catch(&ctx).map_err(caught)?;
+                let result: Option<String> = callable.call((argument,)).catch(&ctx).map_err(caught)?;
+                Ok(result)
+            })
+            .await
     }
 
     /// Run the garbage collector.
@@ -571,7 +631,9 @@ async fn within<T>(
 ) -> Result<T, Stop> {
     let bounded = async {
         match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, work).await.map_err(|_| Stop::Deadline),
+            Some(deadline) => tokio::time::timeout_at(deadline, work)
+                .await
+                .map_err(|_| Stop::Deadline),
             None => Ok(work.await),
         }
     };
@@ -655,9 +717,20 @@ fn caught(error: CaughtError<'_>) -> EvalError {
             let message = value
                 .as_string()
                 .and_then(|string| string.to_string().ok())
-                .or_else(|| value.ctx().json_stringify(value.clone()).ok().flatten().and_then(|s| s.to_string().ok()))
+                .or_else(|| {
+                    value
+                        .ctx()
+                        .json_stringify(value.clone())
+                        .ok()
+                        .flatten()
+                        .and_then(|s| s.to_string().ok())
+                })
                 .unwrap_or_else(|| format!("{:?}", value.type_of()));
-            EvalError::Thrown { name: "Uncaught".into(), message, stack: None }
+            EvalError::Thrown {
+                name: "Uncaught".into(),
+                message,
+                stack: None,
+            }
         }
         CaughtError::Error(error) => EvalError::Engine(error.to_string()),
     }

@@ -10,7 +10,10 @@ use serde_json::{Map, Value as Json};
 
 /// The JSON form of `debug`, the output of `{:?}`. `None` when it doesn't parse.
 pub(crate) fn parse(debug: &str) -> Option<Json> {
-    let mut reader = Reader { text: debug.as_bytes(), at: 0 };
+    let mut reader = Reader {
+        text: debug.as_bytes(),
+        at: 0,
+    };
     let value = reader.value()?;
     reader.space();
     (reader.at == reader.text.len()).then_some(value)
@@ -63,7 +66,11 @@ impl Reader<'_> {
             b'(' => {
                 self.at += 1;
                 let items = self.list(b')')?;
-                Some(if items.len() == 1 { items.into_iter().next()? } else { Json::Array(items) })
+                Some(if items.len() == 1 {
+                    items.into_iter().next()?
+                } else {
+                    Json::Array(items)
+                })
             }
             _ => self.word(),
         }
@@ -76,7 +83,12 @@ impl Reader<'_> {
             if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-' | b'+') || !byte.is_ascii() {
                 // A non-ASCII byte belongs to a token too, as in `500µs`...
                 self.at += 1;
-            } else if byte == b':' && self.text.get(self.at + 1).is_some_and(|next| !next.is_ascii_whitespace()) {
+            } else if byte == b':'
+                && self
+                    .text
+                    .get(self.at + 1)
+                    .is_some_and(|next| !next.is_ascii_whitespace())
+            {
                 // A path, as in `Driver::Redis`, or an address, as in `127.0.0.1:9000`; a field's
                 // name ends at a `:` and a space...
                 self.at += 1;
@@ -98,7 +110,11 @@ impl Reader<'_> {
             Some(b'(') => {
                 self.at += 1;
                 let items = self.list(b')')?;
-                let inner = if items.len() == 1 { items.into_iter().next()? } else { Json::Array(items) };
+                let inner = if items.len() == 1 {
+                    items.into_iter().next()?
+                } else {
+                    Json::Array(items)
+                };
                 // `Some(x)` is `x`; a newtype is its value, as `Url("[redacted]")` reads...
                 Some(if word == "Some" || matches!(inner, Json::Object(_) | Json::Array(_)) {
                     inner
@@ -115,8 +131,15 @@ impl Reader<'_> {
                     "None" => Json::Null,
                     "true" => Json::Bool(true),
                     "false" => Json::Bool(false),
-                    _ => word.parse::<i64>().map(Json::from).ok()
-                        .or_else(|| word.parse::<f64>().ok().and_then(|n| serde_json::Number::from_f64(n).map(Json::Number)))
+                    _ => word
+                        .parse::<i64>()
+                        .map(Json::from)
+                        .ok()
+                        .or_else(|| {
+                            word.parse::<f64>()
+                                .ok()
+                                .and_then(|n| serde_json::Number::from_f64(n).map(Json::Number))
+                        })
                         .unwrap_or(Json::String(word)),
                 })
             }
@@ -276,9 +299,24 @@ pub(crate) fn scrub_urls(value: &mut Json) {
 
 fn secret_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    ["key", "secret", "password", "passwd", "token", "credential", "private", "dsn", "signature"]
-        .iter()
-        .any(|word| name == *word || name.ends_with(&format!("_{word}")) || name.starts_with(&format!("{word}_")) || name.contains(&format!("_{word}_")))
+    [
+        "key",
+        "secret",
+        "password",
+        "passwd",
+        "token",
+        "credential",
+        "private",
+        "dsn",
+        "signature",
+    ]
+    .iter()
+    .any(|word| {
+        name == *word
+            || name.ends_with(&format!("_{word}"))
+            || name.starts_with(&format!("{word}_"))
+            || name.contains(&format!("_{word}_"))
+    })
 }
 
 /// Each `scheme://user:password@host` in `text` as `scheme://[redacted]@host`, or `None` when

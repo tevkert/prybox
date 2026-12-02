@@ -90,7 +90,9 @@ pub fn check(mode: Mode, effect: Effect, action: &str) -> Result<(), HostError> 
         (Mode::DryRun, Effect::QueuePush) if cfg!(feature = "database") => Ok(()),
         (Mode::DryRun, Effect::QueuePush) => Err(HostError::kind(
             "DryRunError",
-            format!("{action} would reach the queue: this build has no database transaction to hold it, so it is not allowed in a dry run"),
+            format!(
+                "{action} would reach the queue: this build has no database transaction to hold it, so it is not allowed in a dry run"
+            ),
         )),
         (Mode::ReadOnly, _) => Err(HostError::kind(
             "ReadOnlyError",
@@ -150,26 +152,50 @@ pub fn is_read_only_sql(sql: &str) -> bool {
 
 /// Whether a token is a word, not punctuation such as `;` or `(`.
 fn is_word(token: &str) -> bool {
-    token.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_' || c >= '\u{80}')
+    token
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphanumeric() || c == '_' || c >= '\u{80}')
 }
 
 /// The words among `tokens`.
 #[cfg(feature = "database")]
 fn words(tokens: &[String]) -> Vec<&str> {
-    tokens.iter().map(String::as_str).filter(|token| is_word(token)).collect()
+    tokens
+        .iter()
+        .map(String::as_str)
+        .filter(|token| is_word(token))
+        .collect()
 }
 
 /// Whether one statement's tokens only read.
 fn reads_only(tokens: &[String]) -> bool {
-    let tokens: Vec<&str> = tokens.iter().map(String::as_str).filter(|token| *token != ";").collect();
+    let tokens: Vec<&str> = tokens
+        .iter()
+        .map(String::as_str)
+        .filter(|token| *token != ";")
+        .collect();
     let words: Vec<&str> = tokens.iter().copied().filter(|token| is_word(token)).collect();
     let Some(first) = words.first() else { return true };
     let mentions_write = || {
         words.iter().any(|word| {
             matches!(
                 *word,
-                "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "UPSERT" | "DROP" | "ALTER" | "CREATE" | "TRUNCATE"
-                    | "GRANT" | "REVOKE" | "INTO" | "LOCK" | "COPY" | "CALL"
+                "INSERT"
+                    | "UPDATE"
+                    | "DELETE"
+                    | "MERGE"
+                    | "UPSERT"
+                    | "DROP"
+                    | "ALTER"
+                    | "CREATE"
+                    | "TRUNCATE"
+                    | "GRANT"
+                    | "REVOKE"
+                    | "INTO"
+                    | "LOCK"
+                    | "COPY"
+                    | "CALL"
             )
         })
     };
@@ -188,8 +214,16 @@ fn reads_only(tokens: &[String]) -> bool {
 /// report on. A few without an argument act, such as `PRAGMA optimize`.
 fn pragma_reads(tokens: &[&str]) -> bool {
     const REPORTS: &[&str] = &[
-        "TABLE_INFO", "TABLE_XINFO", "TABLE_LIST", "INDEX_INFO", "INDEX_XINFO", "INDEX_LIST",
-        "FOREIGN_KEY_LIST", "FOREIGN_KEY_CHECK", "INTEGRITY_CHECK", "QUICK_CHECK",
+        "TABLE_INFO",
+        "TABLE_XINFO",
+        "TABLE_LIST",
+        "INDEX_INFO",
+        "INDEX_XINFO",
+        "INDEX_LIST",
+        "FOREIGN_KEY_LIST",
+        "FOREIGN_KEY_CHECK",
+        "INTEGRITY_CHECK",
+        "QUICK_CHECK",
     ];
     const ACTS: &[&str] = &["OPTIMIZE", "WAL_CHECKPOINT", "SHRINK_MEMORY", "INCREMENTAL_VACUUM"];
     // `PRAGMA name` or `PRAGMA schema.name`, then nothing, `(..)`, or `= ..`...
@@ -210,7 +244,10 @@ fn pragma_reads(tokens: &[&str]) -> bool {
 
 /// Whether the tokens hold more than one statement: a word after a `;`.
 fn is_several_statements(tokens: &[String]) -> bool {
-    tokens.iter().position(|token| token == ";").is_some_and(|end| tokens[end..].iter().any(|token| is_word(token)))
+    tokens
+        .iter()
+        .position(|token| token == ";")
+        .is_some_and(|end| tokens[end..].iter().any(|token| is_word(token)))
 }
 
 /// The SQL's words, upper-cased, and its `;`, `.`, `(`, `)`, and `=`, outside strings, quoted
@@ -286,7 +323,10 @@ pub(crate) async fn internal<F: Future>(future: F) -> F::Output {
 fn controls_transactions(words: &[&str]) -> bool {
     match words {
         ["PREPARE", "TRANSACTION", ..] => true,
-        [first, ..] => matches!(*first, "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "END" | "ABORT" | "XA"),
+        [first, ..] => matches!(
+            *first,
+            "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "END" | "ABORT" | "XA"
+        ),
         [] => false,
     }
 }
@@ -298,8 +338,18 @@ fn controls_transactions(words: &[&str]) -> bool {
 fn rolls_back_on_mysql(first: &str) -> bool {
     matches!(
         first,
-        "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "WITH" | "VALUES" | "TABLE" | "EXPLAIN" | "SHOW"
-            | "DESCRIBE" | "DESC"
+        "SELECT"
+            | "INSERT"
+            | "UPDATE"
+            | "DELETE"
+            | "REPLACE"
+            | "WITH"
+            | "VALUES"
+            | "TABLE"
+            | "EXPLAIN"
+            | "SHOW"
+            | "DESCRIBE"
+            | "DESC"
     )
 }
 
@@ -319,7 +369,9 @@ fn survives_rollback(words: &[&str], mysql: bool) -> bool {
 #[cfg(feature = "database")]
 pub(crate) fn install_database_guard(manager: &laravel::db::DatabaseManager) {
     manager.before_executing(|query| {
-        let Ok(scope) = SCOPE.try_with(Clone::clone) else { return Ok(()) };
+        let Ok(scope) = SCOPE.try_with(Clone::clone) else {
+            return Ok(());
+        };
         if scope.mode == Mode::Normal || INTERNAL.try_with(|()| ()).is_ok() {
             return Ok(());
         }
@@ -341,7 +393,10 @@ pub(crate) fn install_database_guard(manager: &laravel::db::DatabaseManager) {
         if scope.mode == Mode::ReadOnly {
             return Err(ReadOnlyViolation(query.sql.clone()).into());
         }
-        let refused = |reason| DryRunViolation { connection: query.connection.clone(), reason };
+        let refused = |reason| DryRunViolation {
+            connection: query.connection.clone(),
+            reason,
+        };
         let mysql = matches!(query.driver, laravel::db::Driver::MySql | laravel::db::Driver::MariaDb);
         if mysql && !rolls_back_on_mysql(first) {
             return Err(refused(DryRunRefusal::NotTransactional(first.to_owned())).into());
@@ -355,8 +410,16 @@ pub(crate) fn install_database_guard(manager: &laravel::db::DatabaseManager) {
             return Err(refused(DryRunRefusal::InRequest).into());
         }
         // A dry run writes only where a session transaction will roll the write back...
-        let covered = scope.covered.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&query.connection);
-        if covered { Ok(()) } else { Err(refused(DryRunRefusal::Uncovered).into()) }
+        let covered = scope
+            .covered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&query.connection);
+        if covered {
+            Ok(())
+        } else {
+            Err(refused(DryRunRefusal::Uncovered).into())
+        }
     });
 }
 
@@ -434,7 +497,10 @@ pub struct TransactionControl(pub String);
 impl fmt::Display for TransactionControl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let sql: String = self.0.chars().take(60).collect();
-        write!(f, "`{sql}` would end the session's transaction; use db.transaction(async () => ..) instead")
+        write!(
+            f,
+            "`{sql}` would end the session's transaction; use db.transaction(async () => ..) instead"
+        )
     }
 }
 
@@ -448,7 +514,10 @@ pub struct MultipleStatements(pub String);
 impl fmt::Display for MultipleStatements {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let sql: String = self.0.chars().take(80).collect();
-        write!(f, "`{sql}` holds more than one statement; send each statement on its own")
+        write!(
+            f,
+            "`{sql}` holds more than one statement; send each statement on its own"
+        )
     }
 }
 
@@ -499,7 +568,12 @@ pub enum AuditLog {
 }
 
 /// Write an audit event where `log` says, which `auto_file` resolves for [`AuditLog::Auto`].
-pub(crate) fn record(log: &AuditLog, auto_file: Option<&std::path::Path>, base: &std::path::Path, event: &AuditEvent) -> Result<(), String> {
+pub(crate) fn record(
+    log: &AuditLog,
+    auto_file: Option<&std::path::Path>,
+    base: &std::path::Path,
+    event: &AuditEvent,
+) -> Result<(), String> {
     let file = match log {
         AuditLog::Off => return Ok(()),
         AuditLog::Tracing => {
@@ -571,7 +645,9 @@ mod tests {
     fn writes_are_refused() {
         assert!(!is_read_only_sql("DELETE FROM books"));
         assert!(!is_read_only_sql("insert into books (title) values ('x')"));
-        assert!(!is_read_only_sql("WITH d AS (DELETE FROM books RETURNING *) SELECT * FROM d"));
+        assert!(!is_read_only_sql(
+            "WITH d AS (DELETE FROM books RETURNING *) SELECT * FROM d"
+        ));
         assert!(!is_read_only_sql("EXPLAIN ANALYZE DELETE FROM books"));
         assert!(!is_read_only_sql("PRAGMA user_version = 3"));
         assert!(!is_read_only_sql("SELECT * INTO backup FROM books"));
@@ -600,8 +676,11 @@ mod tests {
         let file = directory.join("logs/prybox.log");
         record(&AuditLog::Auto, Some(&file), &directory, &event(AuditPhase::Started)).unwrap();
         record(&AuditLog::Auto, Some(&file), &directory, &event(AuditPhase::Finished)).unwrap();
-        let lines: Vec<serde_json::Value> =
-            std::fs::read_to_string(&file).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&file)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1]["phase"], "finished");
         assert_eq!(lines[1]["mode"], "read-only");
@@ -623,7 +702,9 @@ mod tests {
     #[test]
     fn reads_one_statement_at_a_time() {
         assert!(!several("select 1;"));
-        assert!(!several("select ';' as a, 'it''s', \"a\"\"b\" from t where x = ? -- ; commit"));
+        assert!(!several(
+            "select ';' as a, 'it''s', \"a\"\"b\" from t where x = ? -- ; commit"
+        ));
         assert!(several("select 1; commit"));
         assert!(!is_read_only_sql("select 1; select 2"));
     }
@@ -636,8 +717,14 @@ mod tests {
         assert!(controls_transactions(&words(&words_of("xa start 'x'"))));
         assert!(!is_read_only_sql("EXPLAIN ANALYSE DELETE FROM books"));
         assert!(survives_rollback(&words(&words_of("set autocommit = 1")), true));
-        assert!(!survives_rollback(&words(&words_of("set local statement_timeout = 5")), false));
-        assert!(survives_rollback(&words(&words_of("select * from t into outfile 'x'")), true));
+        assert!(!survives_rollback(
+            &words(&words_of("set local statement_timeout = 5")),
+            false
+        ));
+        assert!(survives_rollback(
+            &words(&words_of("select * from t into outfile 'x'")),
+            true
+        ));
         for first in ["CALL", "CREATE", "USE", "SHUTDOWN", "KILL", "HANDLER", "DO"] {
             assert!(!rolls_back_on_mysql(first), "{first}");
         }
@@ -663,9 +750,18 @@ mod tests {
     fn modes_allow_the_right_effects() {
         assert!(check(Mode::Normal, Effect::External, "x").is_ok());
         assert!(check(Mode::ReadOnly, Effect::Read, "x").is_ok());
-        assert_eq!(check(Mode::ReadOnly, Effect::DatabaseWrite, "x").unwrap_err().kind, "ReadOnlyError");
+        assert_eq!(
+            check(Mode::ReadOnly, Effect::DatabaseWrite, "x").unwrap_err().kind,
+            "ReadOnlyError"
+        );
         assert!(check(Mode::DryRun, Effect::DatabaseWrite, "x").is_ok());
-        assert_eq!(check(Mode::DryRun, Effect::QueuePush, "x").is_ok(), cfg!(feature = "database"));
-        assert_eq!(check(Mode::DryRun, Effect::External, "x").unwrap_err().kind, "DryRunError");
+        assert_eq!(
+            check(Mode::DryRun, Effect::QueuePush, "x").is_ok(),
+            cfg!(feature = "database")
+        );
+        assert_eq!(
+            check(Mode::DryRun, Effect::External, "x").unwrap_err().kind,
+            "DryRunError"
+        );
     }
 }

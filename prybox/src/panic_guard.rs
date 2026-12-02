@@ -31,7 +31,9 @@ fn install_hook() {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             if GUARDED.get() {
-                let location = info.location().map(|location| format!("{}:{}", location.file(), location.line()));
+                let location = info
+                    .location()
+                    .map(|location| format!("{}:{}", location.file(), location.line()));
                 LOCATION.with(|slot| *slot.borrow_mut() = location);
             } else {
                 previous(info);
@@ -79,7 +81,10 @@ impl Future for Guarded {
                     Some(location) => format!("{message} (at {location})"),
                     None => message,
                 };
-                Poll::Ready(Err(HostError::kind("PanicError", format!("the app code panicked: {message}"))))
+                Poll::Ready(Err(HostError::kind(
+                    "PanicError",
+                    format!("the app code panicked: {message}"),
+                )))
             }
         }
     }
@@ -99,12 +104,19 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind, "PanicError");
         assert!(error.message.contains("index out of bounds"), "{}", error.message);
-        assert!(error.message.contains("panic_guard.rs"), "the location is kept: {}", error.message);
+        assert!(
+            error.message.contains("panic_guard.rs"),
+            "the location is kept: {}",
+            error.message
+        );
     }
 
     #[tokio::test]
     async fn results_pass_through() {
-        assert_eq!(Guarded::new(Box::pin(async { Ok(Json::from(1)) })).await.unwrap(), Json::from(1));
+        assert_eq!(
+            Guarded::new(Box::pin(async { Ok(Json::from(1)) })).await.unwrap(),
+            Json::from(1)
+        );
     }
 }
 

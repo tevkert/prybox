@@ -35,17 +35,17 @@ mod command;
 mod convert;
 mod debug_json;
 pub mod effects;
-mod exact;
 pub mod engine;
 mod events;
+mod exact;
 pub mod expose;
-mod jobs;
 pub mod guard;
 pub mod headless;
-pub mod output;
-mod panic_guard;
+mod jobs;
 #[cfg(feature = "database")]
 pub mod models;
+pub mod output;
+mod panic_guard;
 mod repl;
 pub mod schema;
 pub mod serve;
@@ -53,9 +53,9 @@ mod session;
 
 pub use builder::{Prybox, PryboxBuilder, PryboxConfig, PryboxServiceProvider, Registration};
 pub use command::{Pry, PryArgs};
+pub use effects::Effects;
 pub use engine::{EvalError, Output};
 pub use guard::{AuditEvent, AuditLog, AuditPhase, Mode};
-pub use effects::Effects;
 pub use session::{Evaluation, LogSink, Session, SessionOptions};
 
 /// Expose an async (or plain) function to scripts, as `reparseBook(1)` for `reparse_book`.
@@ -144,27 +144,29 @@ pub mod __private {
     pub use serde_json::{Map, Value as Json};
 
     pub use crate::builder::DispatchOptions;
-    pub use crate::expose::FnRegistration;
-    pub use crate::jobs::{JobRegistration, restored};
     pub use crate::events::support::{
         Build, BuildDeserialize, BuildFallback, BuildQueueable, DebugFallback, DebugOutput, Debugged,
     };
     pub use crate::events::{ConfigSectionRegistration, EventRegistration, NotificationRegistration};
+    pub use crate::expose::FnRegistration;
     pub use crate::expose::support::{
-        Arg, ArgDeserialize, ArgFallback, ArgModel, ArgOptionalModel, FailDisplay, FailFallback, FailInto, Failure, ShowFallback, ShowModel, ShowModels, ShowOptionalModel,
-        ShowSerialize, Shown, argument, result, unreachable_value, FutureOf, LocalFuture, SendFuture, Sendable,
+        Arg, ArgDeserialize, ArgFallback, ArgModel, ArgOptionalModel, FailDisplay, FailFallback, FailInto, Failure,
+        FutureOf, LocalFuture, SendFuture, Sendable, ShowFallback, ShowModel, ShowModels, ShowOptionalModel,
+        ShowSerialize, Shown, argument, result, unreachable_value,
     };
+    pub use crate::jobs::{JobRegistration, restored};
     #[cfg(feature = "database")]
     pub use crate::models::ModelMethod;
     #[cfg(feature = "database")]
     pub use crate::models::support::{
-        ActAs, ActAsFallback, ActAsUser, Count, CountFallback, CountRelation, find, model_argument, model_json, optional_model_argument,
+        ActAs, ActAsFallback, ActAsUser, Count, CountFallback, CountRelation, find, model_argument, model_json,
+        optional_model_argument,
     };
     #[cfg(feature = "database")]
     pub use crate::models::support::{
         Load, LoadEager, LoadFallback, Parse, ParseDeserialize, ParseFallback, Relate, RelateFallback, RelateHandle,
-        embedded, encrypted,
-        encrypted_optional, none_of, secret_text, secret_text_optional, unknown_column, unknown_relation, unknown_state,
+        embedded, encrypted, encrypted_optional, none_of, secret_text, secret_text_optional, unknown_column,
+        unknown_relation, unknown_state,
     };
     #[cfg(feature = "database")]
     pub use crate::models::{ModelRegistration, PryModel, RelationHandle, ops};

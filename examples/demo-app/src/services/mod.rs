@@ -15,7 +15,9 @@ use crate::models::Book;
 /// Parse a book again; the demo just counts a page.
 #[prybox::expose]
 pub async fn reparse_book(id: i64) -> laravel::Result<serde_json::Value> {
-    db::query!("UPDATE books SET pages = pages + 1 WHERE id = {id}").update().await?;
+    db::query!("UPDATE books SET pages = pages + 1 WHERE id = {id}")
+        .update()
+        .await?;
     Ok(serde_json::json!({ "reparsed": id }))
 }
 
@@ -36,7 +38,11 @@ pub async fn book_summary(id: i64, with_author: Option<bool>) -> laravel::Result
     } else {
         None
     };
-    Ok(BookSummary { title: book.title, pages: book.pages, author })
+    Ok(BookSummary {
+        title: book.title,
+        pages: book.pages,
+        author,
+    })
 }
 
 /// A book's title. `book` takes a key or a record.

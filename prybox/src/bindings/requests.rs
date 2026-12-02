@@ -49,19 +49,31 @@ pub(crate) async fn call(state: &State, args: Args) -> Result<Json, HostError> {
 
     // Reading routes is allowed in read-only and dry-run sessions, as HTTP means GET to be safe;
     // the database guard still refuses a handler's writes...
-    let effect = if matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) { Effect::Read } else { Effect::External };
+    let effect = if matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        Effect::Read
+    } else {
+        Effect::External
+    };
     guard::check(state.mode(), effect, &format!("a {method} request to {uri}"))?;
 
     // The test request panics on a URI it can't parse; a script gets a TypeError instead...
     let mut built = None;
     if !crate::panic_guard::passes(|| built = Some(state.app.request(method.clone(), &uri))) {
-        return Err(HostError::kind("TypeError", format!("`{uri}` isn't a valid URI; encode spaces and other special characters, as in encodeURIComponent")));
+        return Err(HostError::kind(
+            "TypeError",
+            format!("`{uri}` isn't a valid URI; encode spaces and other special characters, as in encodeURIComponent"),
+        ));
     }
     let mut request = built.expect("built when it passed");
     if let Some(form) = &options.form {
-        let flat = form.as_object().is_some_and(|fields| fields.values().all(|value| !value.is_object() && !value.is_array()));
+        let flat = form
+            .as_object()
+            .is_some_and(|fields| fields.values().all(|value| !value.is_object() && !value.is_array()));
         if !flat {
-            return Err(HostError::kind("TypeError", "a form is an object of plain values, such as { name: \"Ada\", age: 36 }"));
+            return Err(HostError::kind(
+                "TypeError",
+                "a form is an object of plain values, such as { name: \"Ada\", age: 36 }",
+            ));
         }
     }
     for (name, value) in &options.cookies {
@@ -75,7 +87,9 @@ pub(crate) async fn call(state: &State, args: Args) -> Result<Json, HostError> {
     };
     // After the body, whose own `Content-Type` and `Accept` a script's headers replace...
     for (name, value) in &options.headers {
-        if laravel::http::header::HeaderName::from_bytes(name.as_bytes()).is_err() || laravel::http::HeaderValue::from_str(value).is_err() {
+        if laravel::http::header::HeaderName::from_bytes(name.as_bytes()).is_err()
+            || laravel::http::HeaderValue::from_str(value).is_err()
+        {
             return Err(HostError::kind("TypeError", format!("the header `{name}` isn't valid")));
         }
         request = request.header(name, value);
@@ -109,8 +123,14 @@ pub(crate) async fn call(state: &State, args: Args) -> Result<Json, HostError> {
         }
     }
     let text = response.text();
-    let is_json = response.header("content-type").is_some_and(|kind| kind.contains("json"));
-    let body = if is_json { serde_json::from_str(&text).unwrap_or(Json::String(text)) } else { Json::String(text) };
+    let is_json = response
+        .header("content-type")
+        .is_some_and(|kind| kind.contains("json"));
+    let body = if is_json {
+        serde_json::from_str(&text).unwrap_or(Json::String(text))
+    } else {
+        Json::String(text)
+    };
     let status = response.status();
 
     Ok(json!({
@@ -142,7 +162,11 @@ async fn acting_as(
             let users: Vec<_> = state.models.iter().filter(|ops| (ops.authenticatable)()).collect();
             match users.as_slice() {
                 [ops] => *ops,
-                [] => return Err(HostError::new("no model can sign in: none implements `Authenticatable`")),
+                [] => {
+                    return Err(HostError::new(
+                        "no model can sign in: none implements `Authenticatable`",
+                    ));
+                }
                 _ => {
                     let names: Vec<&str> = users.iter().map(|ops| ops.name).collect();
                     return Err(HostError::new(format!(
@@ -154,7 +178,10 @@ async fn acting_as(
         }
     };
     state.prepare_connection(ops.connection).await.map_err(laravel_error)?;
-    state.in_transaction((ops.acting_as)(request, user.key)).await.map_err(laravel_error)
+    state
+        .in_transaction((ops.acting_as)(request, user.key))
+        .await
+        .map_err(laravel_error)
 }
 
 #[cfg(not(feature = "database"))]
@@ -163,5 +190,7 @@ async fn acting_as(
     _request: laravel::testing::TestRequest,
     _user: User,
 ) -> Result<laravel::testing::TestRequest, HostError> {
-    Err(HostError::new("signing a request in needs a database feature, for the user's model"))
+    Err(HostError::new(
+        "signing a request in needs a database feature, for the user's model",
+    ))
 }

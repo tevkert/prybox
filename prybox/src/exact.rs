@@ -38,7 +38,6 @@ pub(crate) fn large_integer(text: &str) -> Option<Json> {
     text.parse::<u64>().ok().filter(|n| *n > SAFE_INTEGER).map(Json::from)
 }
 
-
 /// The string a deserialization error rejected where the destination wanted a number, when it's
 /// an integer that crossed into JavaScript as digits.
 fn rejected_integer(error: &str) -> Option<&str> {
@@ -59,8 +58,12 @@ fn restore(value: &mut Json, convert: &impl Fn(&str) -> bool) -> bool {
             }
             None => false,
         },
-        Json::Array(items) => items.iter_mut().fold(false, |changed, item| restore(item, convert) | changed),
-        Json::Object(fields) => fields.values_mut().fold(false, |changed, field| restore(field, convert) | changed),
+        Json::Array(items) => items
+            .iter_mut()
+            .fold(false, |changed, item| restore(item, convert) | changed),
+        Json::Object(fields) => fields
+            .values_mut()
+            .fold(false, |changed, field| restore(field, convert) | changed),
         _ => false,
     }
 }
@@ -183,7 +186,10 @@ mod exact_integer_tests {
             value,
             json!({ "id": "9007199254740993", "small": 42, "max": 9_007_199_254_740_991_i64, "neg": "-9007199254740993", "f": 1.5 })
         );
-        assert_eq!(large_integer("9007199254740993"), Some(json!(9_007_199_254_740_993_i64)));
+        assert_eq!(
+            large_integer("9007199254740993"),
+            Some(json!(9_007_199_254_740_993_i64))
+        );
         assert_eq!(large_integer("42"), None, "small numbers stay what they are");
         assert_eq!(large_integer("09007199254740993"), None, "a leading zero means text");
         assert_eq!(large_integer("12a"), None);
@@ -198,7 +204,13 @@ mod exact_integer_tests {
         }
         // A text field of digits below 2^53, such as a card number, stays text...
         let job: Job = deserialize(json!({ "id": "9007199254740993", "phone": "4111111111111111" })).unwrap();
-        assert_eq!(job, Job { id: 9_007_199_254_740_993, phone: "4111111111111111".into() });
+        assert_eq!(
+            job,
+            Job {
+                id: 9_007_199_254_740_993,
+                phone: "4111111111111111".into()
+            }
+        );
         // ...and so does a long one...
         let text: String = deserialize(json!("9007199254740993")).unwrap();
         assert_eq!(text, "9007199254740993");
@@ -237,8 +249,12 @@ mod exact_integer_tests {
             "context": ["9007199254740993"],
         }))
         .unwrap();
-        assert_eq!((args.reference.as_str(), args.context), ("9007199254740993", json!(["9007199254740993"])));
-        let error = deserialize::<Args>(json!({ "id": "abc", "parent": null, "reference": "", "context": null })).unwrap_err();
+        assert_eq!(
+            (args.reference.as_str(), args.context),
+            ("9007199254740993", json!(["9007199254740993"]))
+        );
+        let error =
+            deserialize::<Args>(json!({ "id": "abc", "parent": null, "reference": "", "context": null })).unwrap_err();
         assert!(error.to_string().contains("\"abc\""), "{error}");
     }
 
@@ -277,15 +293,41 @@ mod exact_integer_tests {
         let id = "9007199254740993";
         let flattened: Flattened = deserialize(json!({ "id": id, "note": "x" })).unwrap();
         assert_eq!(flattened.inner.id, 9_007_199_254_740_993);
-        assert_eq!(deserialize::<Tagged>(json!({ "kind": "Book", "id": id })).unwrap(), Tagged::Book { id: 9_007_199_254_740_993 });
-        assert_eq!(deserialize::<Untagged>(json!({ "id": id })).unwrap(), Untagged::Id { id: 9_007_199_254_740_993 });
+        assert_eq!(
+            deserialize::<Tagged>(json!({ "kind": "Book", "id": id })).unwrap(),
+            Tagged::Book {
+                id: 9_007_199_254_740_993
+            }
+        );
+        assert_eq!(
+            deserialize::<Untagged>(json!({ "id": id })).unwrap(),
+            Untagged::Id {
+                id: 9_007_199_254_740_993
+            }
+        );
         assert_eq!(deserialize::<Key>(json!(id)).unwrap(), Key::Id(9_007_199_254_740_993));
-        assert_eq!(deserialize::<Key>(json!([id, 1])).unwrap(), Key::Pair(9_007_199_254_740_993, 1));
+        assert_eq!(
+            deserialize::<Key>(json!([id, 1])).unwrap(),
+            Key::Pair(9_007_199_254_740_993, 1)
+        );
         // An enum's variant keeps a string beside it with the same digits a string...
         let (external, note): (External, String) = deserialize(json!([{ "Book": { "id": id } }, id])).unwrap();
-        assert_eq!((external, note.as_str()), (External::Book { id: 9_007_199_254_740_993 }, id));
+        assert_eq!(
+            (external, note.as_str()),
+            (
+                External::Book {
+                    id: 9_007_199_254_740_993
+                },
+                id
+            )
+        );
         // ...and a list of IDs converts whatever its length.
-        let ids: Vec<i64> = deserialize(Json::Array((0..40).map(|n| json!((9_007_199_254_740_993_i64 + n).to_string())).collect())).unwrap();
+        let ids: Vec<i64> = deserialize(Json::Array(
+            (0..40)
+                .map(|n| json!((9_007_199_254_740_993_i64 + n).to_string()))
+                .collect(),
+        ))
+        .unwrap();
         assert_eq!(ids.len(), 40);
     }
 }

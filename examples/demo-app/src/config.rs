@@ -7,7 +7,9 @@ use laravel::config::{self, Env};
 fn database(env: &Env) -> Database {
     let mut database = Database::from_env(env);
     // Tests give each application its own in-memory database, which needs a single connection...
-    let url = env.get::<String>("REPORTING_DATABASE_URL").unwrap_or_else(|| "sqlite://storage/app/reporting.sqlite?mode=rwc".into());
+    let url = env
+        .get::<String>("REPORTING_DATABASE_URL")
+        .unwrap_or_else(|| "sqlite://storage/app/reporting.sqlite?mode=rwc".into());
     let mut reporting = ConnectionConfig::new(url.clone());
     if url.contains(":memory:") {
         reporting.max_connections = 1;

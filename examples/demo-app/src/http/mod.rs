@@ -18,14 +18,18 @@ pub fn api(route: &mut Router) {
 
 /// Count a reindex of every book: a GET that writes, as some apps' routes do.
 async fn reindex() -> laravel::Result<Json<Value>> {
-    let updated = laravel::db::query!("UPDATE books SET reindex_count = reindex_count + 1").update().await?;
+    let updated = laravel::db::query!("UPDATE books SET reindex_count = reindex_count + 1")
+        .update()
+        .await?;
     Ok(Json(json!({ "updated": updated })))
 }
 
 /// Every book's title.
 async fn index() -> laravel::Result<Json<Value>> {
     let books = Book::query().order_by(Book::id.asc()).get().await?;
-    Ok(Json(json!(books.into_iter().map(|book| book.title).collect::<Vec<_>>())))
+    Ok(Json(json!(
+        books.into_iter().map(|book| book.title).collect::<Vec<_>>()
+    )))
 }
 
 /// The signed-in user.
@@ -44,6 +48,10 @@ async fn store(user: Authenticated<User>, Json(book): Json<NewBook>) -> laravel:
     if book.title.trim().is_empty() {
         return Err(laravel::Error::msg("a title is required"));
     }
-    let created = Book::create().user_id(user.id).title(book.title).pages(book.pages.unwrap_or(0)).await?;
+    let created = Book::create()
+        .user_id(user.id)
+        .title(book.title)
+        .pages(book.pages.unwrap_or(0))
+        .await?;
     Ok(Created(json!({ "id": created.id, "title": created.title })))
 }

@@ -14,8 +14,8 @@ use serde_json::Value as Json;
 use std::collections::BTreeMap;
 
 use crate::builder::{FnEntry, PryboxConfig, Registration};
-use crate::expose::FunctionInfo;
 use crate::engine::{Engine, EvalError, EvalSettings, Host, HostError, Limits, LogLevel, Output};
+use crate::expose::FunctionInfo;
 use crate::guard::{self, AuditEvent, AuditPhase, Mode};
 #[cfg(feature = "database")]
 use crate::schema::ColumnInfo;
@@ -218,16 +218,30 @@ impl State {
     /// Fails when a dry run can't cover the connection.
     #[cfg(feature = "database")]
     pub async fn prepare_connection(&self, connection: Option<&str>) -> laravel::Result<()> {
-        let Some(name) = self.connection_key(connection) else { return Ok(()) };
+        let Some(name) = self.connection_key(connection) else {
+            return Ok(());
+        };
         laravel::db::connection(&name)?;
-        self.known_connections.lock().unwrap_or_else(PoisonError::into_inner).insert(name.clone());
-        let loaded = self.schemas.read().unwrap_or_else(PoisonError::into_inner).contains_key(&name);
+        self.known_connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.clone());
+        let loaded = self
+            .schemas
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&name);
         // Cover first, so introspecting joins the dry run's transaction rather than waiting for
         // another pooled connection...
         self.cover(&name).await?;
         if !loaded {
-            let schema = self.in_transaction(async { Ok(crate::schema::introspect(Some(&name)).await) }).await?;
-            self.schemas.write().unwrap_or_else(PoisonError::into_inner).insert(name.clone(), schema);
+            let schema = self
+                .in_transaction(async { Ok(crate::schema::introspect(Some(&name)).await) })
+                .await?;
+            self.schemas
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(name.clone(), schema);
         }
         Ok(())
     }
@@ -259,7 +273,10 @@ impl State {
                     // `SET LOCAL` ends with the transaction...
                     if let Some(millis) = millis {
                         // ...as long as the server takes, which a longer timeout would make it refuse.
-                        statements.push(format!("SET LOCAL statement_timeout = {}", millis.min(i32::MAX as u128)));
+                        statements.push(format!(
+                            "SET LOCAL statement_timeout = {}",
+                            millis.min(i32::MAX as u128)
+                        ));
                     }
                 }
                 Driver::Sqlite => {
@@ -270,18 +287,30 @@ impl State {
                 }
                 Driver::MySql => {
                     if let Some(millis) = millis {
-                        let previous = transaction.query(AssertSqlSafe("SELECT @@SESSION.max_execution_time")).scalar::<u64>().await;
+                        let previous = transaction
+                            .query(AssertSqlSafe("SELECT @@SESSION.max_execution_time"))
+                            .scalar::<u64>()
+                            .await;
                         if let Ok(previous) = previous {
-                            statements.push(format!("SET SESSION max_execution_time = {}", millis.min(u128::from(u32::MAX))));
+                            statements.push(format!(
+                                "SET SESSION max_execution_time = {}",
+                                millis.min(u128::from(u32::MAX))
+                            ));
                             teardown.push(format!("SET SESSION max_execution_time = {}", previous.unwrap_or(0)));
                         }
                     }
                 }
                 Driver::MariaDb => {
                     if let Some(timeout) = timeout {
-                        let previous = transaction.query(AssertSqlSafe("SELECT @@SESSION.max_statement_time")).scalar::<f64>().await;
+                        let previous = transaction
+                            .query(AssertSqlSafe("SELECT @@SESSION.max_statement_time"))
+                            .scalar::<f64>()
+                            .await;
                         if let Ok(previous) = previous {
-                            statements.push(format!("SET SESSION max_statement_time = {}", timeout.as_secs_f64().min(31_536_000.0)));
+                            statements.push(format!(
+                                "SET SESSION max_statement_time = {}",
+                                timeout.as_secs_f64().min(31_536_000.0)
+                            ));
                             teardown.push(format!("SET SESSION max_statement_time = {}", previous.unwrap_or(0.0)));
                         }
                     }
@@ -289,7 +318,10 @@ impl State {
             }
             for sql in &statements {
                 if let Err(error) = transaction.query(AssertSqlSafe(sql.clone())).statement().await {
-                    (self.log_sink)(LogLevel::Warn, format!("prybox: `{sql}` failed, so the database doesn't enforce it: {error:#}"));
+                    (self.log_sink)(
+                        LogLevel::Warn,
+                        format!("prybox: `{sql}` failed, so the database doesn't enforce it: {error:#}"),
+                    );
                 }
             }
         })
@@ -317,14 +349,21 @@ impl State {
                     if !table.loaded {
                         return Some((name.clone(), None));
                     }
-                    table.columns.iter().any(crate::schema::needs_sample).then(|| (name.clone(), Some(table.columns.clone())))
+                    table
+                        .columns
+                        .iter()
+                        .any(crate::schema::needs_sample)
+                        .then(|| (name.clone(), Some(table.columns.clone())))
                 })
                 .collect()
         });
         for (name, known) in pending {
             // Inside the session's transaction, so a single-connection database doesn't wait on it...
             let details = match known {
-                None => self.in_transaction(crate::schema::table_details(key.as_deref(), &name)).await.map(|(columns, key)| (columns, Some(key))),
+                None => self
+                    .in_transaction(crate::schema::table_details(key.as_deref(), &name))
+                    .await
+                    .map(|(columns, key)| (columns, Some(key))),
                 Some(mut columns) => {
                     let connection = key.clone();
                     let table = name.clone();
@@ -349,7 +388,12 @@ impl State {
             match &key {
                 None => update(&mut self.schema.write().unwrap_or_else(PoisonError::into_inner)),
                 Some(name) => {
-                    if let Some(schema) = self.schemas.write().unwrap_or_else(PoisonError::into_inner).get_mut(name) {
+                    if let Some(schema) = self
+                        .schemas
+                        .write()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_mut(name)
+                    {
                         update(schema);
                     }
                 }
@@ -373,10 +417,18 @@ impl State {
     pub async fn forget_schema(&self, connection: Option<&str>) {
         self.schema_changed.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(name) = self.connection_key(connection) {
-            self.schemas.write().unwrap_or_else(PoisonError::into_inner).remove(&name);
+            self.schemas
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&name);
             return;
         }
-        let Ok(fresh) = self.in_transaction(async { Ok(crate::schema::introspect(None).await) }).await else { return };
+        let Ok(fresh) = self
+            .in_transaction(async { Ok(crate::schema::introspect(None).await) })
+            .await
+        else {
+            return;
+        };
         if fresh.error.is_some() {
             return;
         }
@@ -404,7 +456,12 @@ impl State {
         }
         let connection = laravel::db::connection(name)?;
         let key = connection.name().to_owned();
-        if self.covered.lock().unwrap_or_else(PoisonError::into_inner).contains(&key) {
+        if self
+            .covered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&key)
+        {
             return Ok(());
         }
         let mut transactions = self.transactions.lock().await;
@@ -412,10 +469,16 @@ impl State {
         if transactions.len() > own {
             // Too late for a session transaction there: the run still reads it, the guard refuses
             // a dry run's writes to it, and later runs cover it from the start...
-            self.known_connections.lock().unwrap_or_else(PoisonError::into_inner).insert(key);
+            self.known_connections
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key);
             return Ok(());
         }
-        self.covered.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone());
+        self.covered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone());
         let begun = match transactions.last_mut() {
             Some(outer) => outer.scope(async |_| connection.begin().await).await,
             None => connection.begin().await,
@@ -425,8 +488,12 @@ impl State {
                 let index = transactions.len();
                 self.harden(&mut transaction, index).await;
                 transactions.push(transaction);
-                self.session_transactions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                self.unavailable.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+                self.session_transactions
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.unavailable
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&key);
                 Ok(())
             }
             Err(error) => {
@@ -450,7 +517,8 @@ struct SessionHost(Arc<State>);
 
 impl Host for SessionHost {
     fn call(&self, name: String, args: Vec<Json>) -> BoxFuture<'static, Result<Json, HostError>> {
-        let call = crate::panic_guard::Guarded::new(Box::pin(crate::bindings::dispatch(Arc::clone(&self.0), name, args)));
+        let call =
+            crate::panic_guard::Guarded::new(Box::pin(crate::bindings::dispatch(Arc::clone(&self.0), name, args)));
         Box::pin(async move {
             // JavaScript numbers round integers past 2^53, such as large IDs...
             call.await.map(|mut value| {
@@ -472,13 +540,20 @@ fn functions(config: &PryboxConfig) -> (BTreeMap<String, FnEntry>, Vec<FunctionI
     let mut info: BTreeMap<String, FunctionInfo> = BTreeMap::new();
     for exposed in crate::expose::registered() {
         let call = exposed.call;
-        let entry = FnEntry { read_only: exposed.read_only, call: Arc::new(move |app, args| call(app, args)) };
+        let entry = FnEntry {
+            read_only: exposed.read_only,
+            call: Arc::new(move |app, args| call(app, args)),
+        };
         functions.insert(exposed.name.to_owned(), entry);
         info.insert(
             exposed.name.to_owned(),
             FunctionInfo {
                 name: exposed.name.to_owned(),
-                params: exposed.params.iter().map(|(name, ty)| ((*name).to_owned(), (*ty).to_owned())).collect(),
+                params: exposed
+                    .params
+                    .iter()
+                    .map(|(name, ty)| ((*name).to_owned(), (*ty).to_owned()))
+                    .collect(),
                 doc: exposed.doc.to_owned(),
                 read_only: exposed.read_only,
                 source: "expose",
@@ -493,7 +568,13 @@ fn functions(config: &PryboxConfig) -> (BTreeMap<String, FnEntry>, Vec<FunctionI
         }
         info.insert(
             name.clone(),
-            FunctionInfo { name: name.clone(), params: Vec::new(), doc: String::new(), read_only: entry.read_only, source: "with_fn" },
+            FunctionInfo {
+                name: name.clone(),
+                params: Vec::new(),
+                doc: String::new(),
+                read_only: entry.read_only,
+                source: "with_fn",
+            },
         );
     }
 
@@ -527,12 +608,13 @@ pub struct Session {
 
 impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Session").field("mode", &self.mode()).finish_non_exhaustive()
+        f.debug_struct("Session")
+            .field("mode", &self.mode())
+            .finish_non_exhaustive()
     }
 }
 
 impl Session {
-
     /// Start a session for `app`, with the prybox configuration its service provider registered.
     ///
     /// Call it inside the application's context: a console command, or [`Application::scope`].
@@ -556,7 +638,9 @@ impl Session {
         for name in shadowed {
             (options.log_sink)(
                 LogLevel::Warn,
-                format!("prybox: `{name}` is both `#[prybox::expose]`d and registered with `.with_fn`; the `.with_fn` one wins"),
+                format!(
+                    "prybox: `{name}` is both `#[prybox::expose]`d and registered with `.with_fn`; the `.with_fn` one wins"
+                ),
             );
         }
 
@@ -607,15 +691,24 @@ impl Session {
         }
 
         let host: Arc<dyn Host> = Arc::new(SessionHost(Arc::clone(&state)));
-        let engine = Engine::new(host, &features, Limits { memory: config.memory_limit })
-            .await
-            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+        let engine = Engine::new(
+            host,
+            &features,
+            Limits {
+                memory: config.memory_limit,
+            },
+        )
+        .await
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
 
         let session = Self {
             engine,
             state,
             mode: Mutex::new(options.mode),
-            settings: Mutex::new(EvalSettings { timeout: options.timeout, relax_declarations: options.relax_declarations }),
+            settings: Mutex::new(EvalSettings {
+                timeout: options.timeout,
+                relax_declarations: options.relax_declarations,
+            }),
             origin: options.origin,
         };
 
@@ -705,20 +798,37 @@ impl Session {
             #[cfg(feature = "database")]
             if mode.rolls_back() {
                 if let Err(error) = self.begin_session_transaction(source).await {
-                    return (Err(EvalError::Thrown { name: "DatabaseError".into(), message: error, stack: None }), 0, None);
+                    return (
+                        Err(EvalError::Thrown {
+                            name: "DatabaseError".into(),
+                            message: error,
+                            stack: None,
+                        }),
+                        0,
+                        None,
+                    );
                 }
             }
 
             // A dry run records what would leave the building instead of sending it...
-            let recorder = (mode == Mode::DryRun).then(|| crate::effects::Recorder::start(&self.state.config.dry_run_http)).flatten();
+            let recorder = (mode == Mode::DryRun)
+                .then(|| crate::effects::Recorder::start(&self.state.config.dry_run_http))
+                .flatten();
             let result = self.engine.eval(source, &settings).await;
             let abandoned = self.finish_transactions().await;
             // The schema as the database has it now, committed or rolled back, with a `db.<table>`
             // for each new table...
             #[cfg(feature = "database")]
-            if self.state.schema_changed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            if self
+                .state
+                .schema_changed
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
                 if let Err(error) = self.reload_schema().await {
-                    (self.state.log_sink)(LogLevel::Warn, format!("prybox couldn't read the schema again: {error:#}"));
+                    (self.state.log_sink)(
+                        LogLevel::Warn,
+                        format!("prybox couldn't read the schema again: {error:#}"),
+                    );
                 }
             }
             (result, abandoned, recorder.map(crate::effects::Recorder::finish))
@@ -729,7 +839,13 @@ impl Session {
         let error = result.as_ref().err().map(ToString::to_string);
         self.audit(AuditPhase::Finished, source, mode, Some(duration), error);
 
-        Evaluation { result, duration, mode, abandoned_transactions, effects }
+        Evaluation {
+            result,
+            duration,
+            mode,
+            abandoned_transactions,
+            effects,
+        }
     }
 
     /// Open the transactions that read-only and dry-run evaluations roll back, each hardened: on
@@ -740,15 +856,32 @@ impl Session {
         let connection = laravel::db::default_connection().map_err(|error| format!("{error:#}"))?;
         let name = connection.name().to_owned();
         let mut transaction = connection.begin().await.map_err(|error| format!("{error:#}"))?;
-        self.state.covered.lock().unwrap_or_else(PoisonError::into_inner).insert(name.clone());
+        self.state
+            .covered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.clone());
         self.state.harden(&mut transaction, 0).await;
         self.state.transactions.lock().await.push(transaction);
-        self.state.session_transactions.store(1, std::sync::atomic::Ordering::SeqCst);
+        self.state
+            .session_transactions
+            .store(1, std::sync::atomic::Ordering::SeqCst);
 
         {
-            let mut names: std::collections::BTreeSet<String> =
-                self.state.models.iter().filter_map(|model| model.connection.map(str::to_owned)).collect();
-            names.extend(self.state.known_connections.lock().unwrap_or_else(PoisonError::into_inner).iter().cloned());
+            let mut names: std::collections::BTreeSet<String> = self
+                .state
+                .models
+                .iter()
+                .filter_map(|model| model.connection.map(str::to_owned))
+                .collect();
+            names.extend(
+                self.state
+                    .known_connections
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .cloned(),
+            );
             let named = named_connections(source);
             names.extend(named.iter().cloned());
             for name in names {
@@ -778,14 +911,27 @@ impl Session {
             // Pages left open by a script that stopped early, threw, or timed out...
             self.state.cursors.lock().await.clear();
             let mut transactions = self.state.transactions.lock().await;
-            let own = self.state.session_transactions.swap(0, std::sync::atomic::Ordering::SeqCst);
-            self.state.covered.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            let own = self
+                .state
+                .session_transactions
+                .swap(0, std::sync::atomic::Ordering::SeqCst);
+            self.state
+                .covered
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
             let abandoned = transactions.len().saturating_sub(own);
-            let mut teardowns = std::mem::take(&mut *self.state.teardowns.lock().unwrap_or_else(PoisonError::into_inner));
+            let mut teardowns =
+                std::mem::take(&mut *self.state.teardowns.lock().unwrap_or_else(PoisonError::into_inner));
             while let Some(mut transaction) = transactions.pop() {
                 let index = transactions.len();
                 for (_, sql) in teardowns.iter().filter(|(at, _)| *at == index) {
-                    let undone = guard::internal(transaction.query(laravel::db::sqlx::AssertSqlSafe(sql.clone())).statement()).await;
+                    let undone = guard::internal(
+                        transaction
+                            .query(laravel::db::sqlx::AssertSqlSafe(sql.clone()))
+                            .statement(),
+                    )
+                    .await;
                     // A statement a timeout or Ctrl+C cancelled leaves its connection broken,
                     // which laravel then discards, settings and all: nothing to report...
                     match undone {
@@ -878,7 +1024,13 @@ impl Session {
             self.state
                 .models
                 .iter()
-                .map(|model| (model.name.to_owned(), model.table.to_owned(), model.relations.iter().map(|r| (*r).to_owned()).collect()))
+                .map(|model| {
+                    (
+                        model.name.to_owned(),
+                        model.table.to_owned(),
+                        model.relations.iter().map(|r| (*r).to_owned()).collect(),
+                    )
+                })
                 .collect()
         }
         #[cfg(not(feature = "database"))]
@@ -888,7 +1040,11 @@ impl Session {
     /// The jobs scripts may dispatch, as `(type name, queue name)`.
     #[must_use]
     pub fn jobs(&self) -> Vec<(String, String)> {
-        self.state.jobs.iter().map(|job| (job.short_name.clone(), job.name.to_owned())).collect()
+        self.state
+            .jobs
+            .iter()
+            .map(|job| (job.short_name.clone(), job.name.to_owned()))
+            .collect()
     }
 
     /// Each model with a factory, and the factory's states.
@@ -900,7 +1056,12 @@ impl Session {
                 .models
                 .iter()
                 .filter(|model| model.has_factory)
-                .map(|model| (model.name.to_owned(), model.factory_states.iter().map(|s| (*s).to_owned()).collect()))
+                .map(|model| {
+                    (
+                        model.name.to_owned(),
+                        model.factory_states.iter().map(|s| (*s).to_owned()).collect(),
+                    )
+                })
                 .collect()
         }
         #[cfg(not(feature = "database"))]
@@ -920,7 +1081,13 @@ impl Session {
                     let names = model
                         .methods
                         .iter()
-                        .map(|method| if method.on_record { format!(".{}()", method.name) } else { format!("{}.{}()", model.name, method.name) })
+                        .map(|method| {
+                            if method.on_record {
+                                format!(".{}()", method.name)
+                            } else {
+                                format!("{}.{}()", model.name, method.name)
+                            }
+                        })
                         .collect();
                     (model.name.to_owned(), names)
                 })
@@ -940,7 +1107,15 @@ impl Session {
                 .iter()
                 .filter(|model| !model.condition_scopes.is_empty() || !model.builder_scopes.is_empty())
                 .map(|model| {
-                    (model.name.to_owned(), model.condition_scopes.iter().chain(model.builder_scopes).map(|s| (*s).to_owned()).collect())
+                    (
+                        model.name.to_owned(),
+                        model
+                            .condition_scopes
+                            .iter()
+                            .chain(model.builder_scopes)
+                            .map(|s| (*s).to_owned())
+                            .collect(),
+                    )
                 })
                 .collect()
         }
@@ -987,7 +1162,11 @@ impl Session {
         {
             let schema = crate::schema::introspect(None).await;
             *self.state.schema.write().unwrap_or_else(PoisonError::into_inner) = schema;
-            self.state.schemas.write().unwrap_or_else(PoisonError::into_inner).clear();
+            self.state
+                .schemas
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
         }
         self.install_globals().await
     }
@@ -1061,7 +1240,9 @@ fn named_connections(source: &str) -> Vec<String> {
     while let Some(at) = rest.find("connection(") {
         rest = &rest[at + "connection(".len()..];
         let trimmed = rest.trim_start();
-        let Some(quote) = trimmed.chars().next().filter(|c| matches!(c, '"' | '\'' | '`')) else { continue };
+        let Some(quote) = trimmed.chars().next().filter(|c| matches!(c, '"' | '\'' | '`')) else {
+            continue;
+        };
         if let Some(end) = trimmed[1..].find(quote) {
             let name = &trimmed[1..=end];
             if !name.is_empty() && !name.contains("${") {

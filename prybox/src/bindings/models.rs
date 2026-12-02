@@ -41,26 +41,51 @@ pub(super) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
     let mode = state.mode();
 
     match name {
-        "model.get" => Ok(Json::Array(state.in_transaction((ops.get)(plan, loads)).await.map_err(laravel_error)?)),
+        "model.get" => Ok(Json::Array(
+            state
+                .in_transaction((ops.get)(plan, loads))
+                .await
+                .map_err(laravel_error)?,
+        )),
         "model.pluck" => {
             let column: String = args.get(1)?;
             if !ops.columns.contains(&column.as_str()) {
-                return Err(HostError::new(format!("`{}` has no column `{column}`. Its columns: {}", ops.name, ops.columns.join(", "))));
+                return Err(HostError::new(format!(
+                    "`{}` has no column `{column}`. Its columns: {}",
+                    ops.name,
+                    ops.columns.join(", ")
+                )));
             }
             if ops.secret_columns.contains(&column.as_str()) {
-                return Err(HostError::new(format!("`{}.{column}` is secret, so the model won't show it", ops.name)));
+                return Err(HostError::new(format!(
+                    "`{}.{column}` is secret, so the model won't show it",
+                    ops.name
+                )));
             }
             // From the models, so a value is what the model holds (a boolean, not SQLite's `1`),
             // unless the model's JSON names the column otherwise...
-            let models = state.in_transaction((ops.get)(plan.clone(), loads)).await.map_err(laravel_error)?;
+            let models = state
+                .in_transaction((ops.get)(plan.clone(), loads))
+                .await
+                .map_err(laravel_error)?;
             if models.first().is_none_or(|model| model.get(&column).is_some()) {
                 return Ok(Json::Array(models.iter().map(|model| model[&column].clone()).collect()));
             }
             let rows = state.in_transaction((ops.rows)(plan)).await.map_err(laravel_error)?;
-            Ok(Json::Array(rows.as_array().into_iter().flatten().map(|row| row[&column].clone()).collect()))
+            Ok(Json::Array(
+                rows.as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|row| row[&column].clone())
+                    .collect(),
+            ))
         }
-        "model.count" => Ok(json!(state.in_transaction((ops.count)(plan)).await.map_err(laravel_error)?)),
-        "model.exists" => Ok(json!(state.in_transaction((ops.exists)(plan)).await.map_err(laravel_error)?)),
+        "model.count" => Ok(json!(
+            state.in_transaction((ops.count)(plan)).await.map_err(laravel_error)?
+        )),
+        "model.exists" => Ok(json!(
+            state.in_transaction((ops.exists)(plan)).await.map_err(laravel_error)?
+        )),
         "model.create" => {
             let values: Map<String, Json> = args.get(1)?;
             guard::check(mode, Effect::DatabaseWrite, &format!("creating a `{}`", ops.name))?;
@@ -77,9 +102,16 @@ pub(super) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
                 values: Map<String, Json>,
             }
             let plan: Plan = args.get_or(1, Plan::default())?;
-            guard::check(mode, Effect::DatabaseWrite, &format!("creating `{}` models with its factory", ops.name))?;
+            guard::check(
+                mode,
+                Effect::DatabaseWrite,
+                &format!("creating `{}` models with its factory", ops.name),
+            )?;
             Ok(Json::Array(
-                state.in_transaction((ops.factory)(plan.count, plan.states, plan.values)).await.map_err(laravel_error)?,
+                state
+                    .in_transaction((ops.factory)(plan.count, plan.states, plan.values))
+                    .await
+                    .map_err(laravel_error)?,
             ))
         }
         "model.update" => {
@@ -87,13 +119,20 @@ pub(super) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
             let everything: bool = args.get_or(2, false)?;
             guard::check(mode, Effect::DatabaseWrite, &format!("updating `{}` models", ops.name))?;
             require_constraint(&ops, constrained || everything, "update", "updateAll")?;
-            Ok(Json::Array(state.in_transaction((ops.update)(plan, values)).await.map_err(laravel_error)?))
+            Ok(Json::Array(
+                state
+                    .in_transaction((ops.update)(plan, values))
+                    .await
+                    .map_err(laravel_error)?,
+            ))
         }
         "model.delete" => {
             let everything: bool = args.get_or(1, false)?;
             guard::check(mode, Effect::DatabaseWrite, &format!("deleting `{}` models", ops.name))?;
             require_constraint(&ops, constrained || everything, "delete", "deleteAll")?;
-            Ok(json!(state.in_transaction((ops.delete)(plan)).await.map_err(laravel_error)?))
+            Ok(json!(
+                state.in_transaction((ops.delete)(plan)).await.map_err(laravel_error)?
+            ))
         }
         other => Err(HostError::new(format!("unknown prybox function `{other}`"))),
     }
@@ -111,13 +150,21 @@ fn require_constraint(ops: &ModelOps, constrained: bool, method: &str, alternati
 
 /// The model that keeps `column` of `table` on `connection` secret, such as a `PasswordHash`, if
 /// any. Names match as the database matches them, ignoring case.
-pub(crate) fn secret_owner<'s>(state: &'s State, connection: Option<&str>, table: &str, column: &str) -> Option<&'s ModelOps> {
+pub(crate) fn secret_owner<'s>(
+    state: &'s State,
+    connection: Option<&str>,
+    table: &str,
+    column: &str,
+) -> Option<&'s ModelOps> {
     let bare = column.rsplit('.').next().unwrap_or(column).trim();
     let connection = state.connection_key(connection);
     state.models.iter().find(|model| {
         model.table == table
             && state.connection_key(model.connection) == connection
-            && model.secret_columns.iter().any(|secret| secret.eq_ignore_ascii_case(bare))
+            && model
+                .secret_columns
+                .iter()
+                .any(|secret| secret.eq_ignore_ascii_case(bare))
     })
 }
 
@@ -160,7 +207,9 @@ async fn call_method(state: &State, ops: &ModelOps, args: &Args) -> Result<Json,
     );
     guard::check(state.mode(), effect, &action)?;
     state.prepare_connection(ops.connection).await.map_err(laravel_error)?;
-    let (value, record) =
-        state.in_transaction((ops.call)(state.app.clone(), key, method, arguments)).await.map_err(laravel_error)?;
+    let (value, record) = state
+        .in_transaction((ops.call)(state.app.clone(), key, method, arguments))
+        .await
+        .map_err(laravel_error)?;
     Ok(json!({ "value": value, "record": record }))
 }
