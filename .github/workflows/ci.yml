@@ -9,12 +9,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-# The SQLite integration tests run on 8 threads, and once more if they fail. laravel-rust's
-# `refresh_database` gives each test a numbered copy of the SQLite database and frees it as soon as
-# the test ends, while the test's connections still close in the background; the next test takes
-# the lowest free copy, so a copy reused too soon finds the old write lock and times out at boot
-# ("the SQLite database is locked"). More threads make it rarer, not impossible. See
-# docs/laravel-rust-0.1.4-audit.md, "Known laravel-rust issues". A second failure fails the job.
 
 jobs:
   test:
@@ -32,8 +26,7 @@ jobs:
         run: cargo test --workspace --exclude demo-app
       - name: Integration tests (SQLite)
         if: runner.os != 'Windows'
-        shell: bash
-        run: ./.github/sqlite-integration-tests.sh
+        run: cargo test -p demo-app --test prybox
       # laravel-rust 0.1.4's test databases (`refresh_database`) build a SQLite URL that sqlx can't
       # parse on Windows, so the demo app's integration tests can't run there yet.
 
@@ -72,7 +65,7 @@ jobs:
       - name: Unit tests
         run: cargo test --workspace --exclude demo-app
       - name: Integration tests (SQLite)
-        run: ./.github/sqlite-integration-tests.sh
+        run: cargo test -p demo-app --test prybox
 
   features:
     name: Feature combinations
@@ -137,4 +130,4 @@ jobs:
         env:
           DB_CONNECTION: ${{ matrix.connection }}
           DATABASE_URL: ${{ matrix.url }}
-        run: cargo test -p demo-app --features postgres,mysql --test prybox -- --test-threads=8
+        run: cargo test -p demo-app --features postgres,mysql --test prybox
