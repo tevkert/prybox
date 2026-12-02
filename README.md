@@ -141,7 +141,7 @@ await app.get("/api/orders", { as: ann })                        // your routes,
 | Database writes | ✓ | run, then **rolled back** | **refused** |
 | Cache, storage, HTTP writes, events, `artisan`, your functions not marked `read_only` | ✓ | refused | refused |
 
-In production, prybox starts read-only; pass `--write` to allow writes. Read-only is about the database: code prybox lets run, such as a `GET` route handler or a function marked `#[prybox::expose(read_only)]`, could still send mail or call an HTTP API. See [Production](docs/production.md) for exactly what each mode guarantees.
+In production, prybox starts read-only; pass `--write` to allow writes. The modes guard against mistakes, not against a script written to get around them, and read-only is about the database: code prybox lets run, such as a `GET` route handler, could still send mail or call an HTTP API. For a guarantee the database enforces, run prybox as [a read-only database user](docs/production.md#a-read-only-database-user), which takes only an environment variable. See [Production](docs/production.md) for exactly what each mode guarantees.
 
 ## Documentation
 

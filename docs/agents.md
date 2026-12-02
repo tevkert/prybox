@@ -91,7 +91,10 @@ A tool or agent that runs several scripts in a row can keep one session open ins
 
 ```shell
 ssh prod 'cd /app && ./app pry --serve'          # read-only, as production starts
+ssh prod 'cd /app && DATABASE_URL="$READONLY_DATABASE_URL" ./app pry --serve'   # and as a read-only database user
 ```
+
+A tool that gives an agent production access should run prybox as [a read-only database user](production.md#a-read-only-database-user): then the database refuses writes too, not only prybox.
 
 ```text
 ← {"ready":true,"v":1,"prybox":"0.1.0","app":"shop","environment":"production","mode":"read-only"}

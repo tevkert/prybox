@@ -4,7 +4,10 @@ prybox is part of the binary you deploy, so `./app pry` works on the server with
 
 This page covers what keeps a session from doing damage, and how to configure it.
 
+**What the modes promise.** Read-only and dry-run protect against mistakes: a script, a person, or an agent running a write they didn't mean to. They aren't a sandbox against a script written to get around them. Anyone who can run `./app pry` can also pass `--write`, and runs with the app's own database credentials. For a guarantee the database itself enforces, connect prybox as [a read-only database user](#a-read-only-database-user).
+
 - [Modes](#modes)
+- [A read-only database user](#a-read-only-database-user)
 - [What read-only doesn't cover](#what-read-only-doesnt-cover)
 - [Production starts read-only](#production-starts-read-only)
 - [How read-only is enforced](#how-read-only-is-enforced)
@@ -52,9 +55,41 @@ It can't stop app code from calling outside services. Code prybox lets run in re
 
 The database guard still refuses that code's database writes. Mark a function `read_only` only when everything it does is safe to repeat.
 
-Nor can it see inside database functions. On PostgreSQL the read-only transaction stops the ones that write, but a function that acts outside the transaction, such as `dblink_exec(..)` or a file export, still acts. On MySQL and MariaDB, which can't make the transaction read-only, a stored function's writes are rolled back but its other effects aren't. For production, connect prybox with a database user that only has read grants: the database then refuses what the guard can't see.
+Nor can it see inside database functions. On PostgreSQL the read-only transaction stops the ones that write, but a function that acts outside the transaction, such as `dblink_exec(..)` or a file export, still acts. On MySQL and MariaDB, which can't make the transaction read-only, a stored function's writes are rolled back but its other effects aren't. A [read-only database user](#a-read-only-database-user) closes that gap.
 
 A dry run has the same gap for writes it allows: model writes roll back, but a model hook's side effects outside the database (and `at_dispatch` listeners) still happen.
+
+## A read-only database user
+
+The modes are checks prybox makes. For production, add one the database makes: run prybox as a database user that can only read. Then the database refuses every write, whatever a script sends, and nothing in prybox has to be right for that to hold.
+
+Nothing in prybox needs configuring. Laravel reads the process's environment before `.env`, so set the connection's variables on the command line, and only that run of prybox uses them; the app's server keeps its own user:
+
+```sh
+DATABASE_URL='postgres://app_readonly:secret@db.internal/app' ./app pry
+DATABASE_URL='mysql://app_readonly:secret@db.internal/app' ./app pry --serve
+```
+
+- Set every variable that names a connection: `DATABASE_URL`, and with a read/write split `DB_WRITE_URL` and `DB_READ_HOSTS`. Your app's other connections read their own variables (the demo's `reporting` connection reads `REPORTING_DATABASE_URL`).
+- A tool that runs prybox on the server for you, such as an approval-gated wrapper an agent uses, should set these itself, so the agent never runs prybox with the app's own user.
+- `--write` and `--dry-run` then fail at the first write, with the database's own permission error. Keep the app's user for the rare session that should write.
+
+Creating the user:
+
+```sql
+-- PostgreSQL
+CREATE ROLE app_readonly LOGIN PASSWORD 'secret';
+GRANT CONNECT ON DATABASE app TO app_readonly;
+GRANT USAGE ON SCHEMA public TO app_readonly;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO app_readonly;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO app_readonly;
+
+-- MySQL and MariaDB
+CREATE USER 'app_readonly'@'%' IDENTIFIED BY 'secret';
+GRANT SELECT, SHOW VIEW ON app.* TO 'app_readonly'@'%';
+```
+
+SQLite has no users. Open the file read-only instead: `DATABASE_URL='sqlite://storage/app.sqlite?mode=ro'`.
 
 ## Production starts read-only
 
