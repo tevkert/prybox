@@ -3,6 +3,9 @@ name: CI
 on:
   push:
   pull_request:
+  # Weekly, so a new laravel-rust 0.1.x release that breaks prybox shows up without a push.
+  schedule:
+    - cron: "0 6 * * 1"
 
 env:
   CARGO_TERM_COLOR: always
@@ -19,6 +22,41 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Unit and integration tests (SQLite)
+        run: cargo test --workspace
+
+  format:
+    name: Formatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  laravel-rust:
+    name: laravel-rust ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest 0.1.x prybox supports, and the newest one published.
+        version: [oldest, newest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: laravel-rust-${{ matrix.version }}
+      - name: Use laravel-rust ${{ matrix.version }}
+        run: |
+          if [ "${{ matrix.version }}" = oldest ]; then
+            cargo update -p laravel-rust --precise 0.1.0
+          else
+            cargo update -p laravel-rust
+          fi
+          cargo tree -p prybox --depth 1 | grep laravel-rust
       - name: Unit and integration tests (SQLite)
         run: cargo test --workspace
 

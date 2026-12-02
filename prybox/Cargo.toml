@@ -10,6 +10,9 @@ readme = "../README.md"
 keywords = ["laravel", "repl", "tinker", "console", "quickjs"]
 categories = ["command-line-utilities", "development-tools"]
 
+[package.metadata.docs.rs]
+features = ["database-sqlite", "database-postgres", "database-mysql", "redis", "s3"]
+
 [features]
 default = []
 # Internal: enabled by any database driver feature.
