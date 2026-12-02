@@ -144,7 +144,7 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
         "/models" => {
             let models = session.models();
             if models.is_empty() {
-                println!("No models. Add `prybox::models!();` to src/models/mod.rs (`cargo prybox install` does it for you).");
+                println!("No models. Add `prybox::discover!();` to src/lib.rs or src/main.rs (`cargo prybox install` does it for you).");
             } else {
                 let factories = session.factories();
                 let scopes = session.scopes();
@@ -194,7 +194,7 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
         "/jobs" => {
             let jobs = session.jobs();
             if jobs.is_empty() {
-                println!("No jobs. Add `prybox::jobs!();` to src/jobs/mod.rs (`cargo prybox install` does it for you).");
+                println!("No jobs. Add `prybox::discover!();` to src/lib.rs or src/main.rs (`cargo prybox install` does it for you).");
             } else {
                 let rows: Vec<Json> = jobs.iter().map(|(job, name)| json!({ "job": job, "queue name": name })).collect();
                 println!("{}", output::table(&rows, None, &style));

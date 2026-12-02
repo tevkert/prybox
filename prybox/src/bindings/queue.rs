@@ -23,7 +23,7 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
     let Some(job) = crate::builder::find_job(&state.jobs, &job_name) else {
         let known: Vec<&str> = state.jobs.iter().map(|job| job.short_name.as_str()).collect();
         return Err(HostError::new(format!(
-            "no job named `{job_name}` is registered with prybox. Registered: [{}]. Add `prybox::jobs!();` to the module that declares the jobs (`cargo prybox install` does it), or register one with `Prybox::configure().with_job::<MyJob>()`",
+            "no job named `{job_name}` is registered with prybox. Registered: [{}]. Add `prybox::discover!();` to src/lib.rs or src/main.rs (`cargo prybox install` does it), or register one with `Prybox::configure().with_job::<MyJob>()`",
             known.join(", ")
         )));
     };
@@ -52,7 +52,7 @@ where
     J: Job + DeserializeOwned,
 {
     let payload = if payload.is_null() { json!({}) } else { payload };
-    let job: J = serde_json::from_value(payload)
+    let job: J = crate::exact::deserialize(payload)
         .map_err(|error| laravel::Error::msg(format!("the payload doesn't fit job `{}`: {error}", J::NAME)))?;
     send(job, options).await
 }

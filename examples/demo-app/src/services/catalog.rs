@@ -14,6 +14,10 @@ pub struct CatalogOptions {
     pub fuzzy: bool,
 }
 
+/// A catalog's own value, named like `serde_json::Value` but not `Deserialize`, so scripts can see
+/// `Catalog.rank` but can't pass it one.
+pub struct Value(pub u64);
+
 /// Finds books by title.
 #[singleton]
 pub struct Catalog {
@@ -22,6 +26,11 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// A rank for `value`.
+    pub fn rank(&self, value: Value) -> u64 {
+        value.0
+    }
+
     /// Titles containing `term`, at most `limit` of them.
     pub async fn search(&self, term: String, limit: Option<u64>) -> laravel::Result<Vec<String>> {
         self.searches.fetch_add(1, Ordering::SeqCst);

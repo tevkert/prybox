@@ -39,6 +39,10 @@
 
   const TABLE = Symbol('prybox.table');
 
+  // An own data property, so a key such as `__proto__` is kept rather than set the prototype.
+  const put = (target, key, value) =>
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+
   const toTree = (value, ancestors, depth) => {
     if (value === null) return null;
     switch (typeof value) {
@@ -69,7 +73,7 @@
     const nested = [...ancestors, value];
     if (value instanceof Map) {
       const out = {};
-      for (const [k, v] of value) out[String(k)] = toTree(v, nested, depth + 1);
+      for (const [k, v] of value) put(out, String(k), toTree(v, nested, depth + 1));
       return out;
     }
     if (value instanceof Set) return [...value].map((v) => toTree(v, nested, depth + 1));
@@ -80,7 +84,7 @@
     const out = {};
     for (const key of Object.keys(value)) {
       const v = value[key];
-      if (v !== undefined) out[key] = toTree(v, nested, depth + 1);
+      if (v !== undefined) put(out, key, toTree(v, nested, depth + 1));
     }
     return out;
   };

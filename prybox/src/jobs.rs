@@ -1,4 +1,4 @@
-//! Jobs that `prybox::jobs!()` found, dispatched by name from scripts.
+//! Jobs that `prybox::discover!()` found, dispatched by name from scripts.
 //!
 //! A discovered job is built the way the queue worker builds it: from a JSON object of its fields,
 //! with each model field given as the model's key, through `Queueable::__restore`. So a job with a
@@ -13,7 +13,7 @@ use serde_json::{Value as Json, json};
 
 use crate::builder::{DispatchOptions, JobEntry};
 
-/// A job that `prybox::jobs!()` registered.
+/// A job that `prybox::discover!()` registered.
 #[doc(hidden)]
 pub struct JobRegistration {
     /// `Job::NAME`.
@@ -30,15 +30,7 @@ inventory::collect!(JobRegistration);
 pub fn restored<J: Job>(payload: Json, options: Option<DispatchOptions>) -> BoxFuture<'static, laravel::Result<Json>> {
     Box::pin(async move {
         let payload = if payload.is_null() { json!({}) } else { payload };
-        let retry = crate::exact::with_large_integers(&payload);
-        let restored = match <J as Queueable>::__restore(payload).await {
-            Err(error) => match retry {
-                Some(numbers) => <J as Queueable>::__restore(numbers).await.map_err(|_| error),
-                None => Err(error),
-            },
-            restored => restored,
-        };
-        let job = restored.map_err(|error| {
+        let job = crate::exact::restoring(payload, <J as Queueable>::__restore).await.map_err(|error| {
             let name = std::any::type_name::<J>().rsplit("::").next().unwrap_or(J::NAME);
             laravel::Error::msg(format!(
                 "the payload doesn't fit job `{name}`: {error:#}. Pass each field by name, and a model field as its key"

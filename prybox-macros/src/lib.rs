@@ -433,17 +433,18 @@ fn model_methods(scan: &Scan, model: &Model, models: &[String]) -> syn::Result<M
             continue;
         }
         let script_name = format!("{}.{method_name}", model.name);
-        let Some(DiscoveredParams { mut bindings, call_arguments, params }) =
-            (match discovered_params(signature, marked, &script_name, models, &scan.deserializable) {
-                Ok(params) => params,
-                Err(error) => {
-                    fail(error);
-                    continue;
-                }
-            })
-        else {
+        let Some(discovered) = (match discovered_params(signature, marked, &script_name, models, &scan.deserializable) {
+            Ok(params) => params,
+            Err(error) => {
+                fail(error);
+                continue;
+            }
+        }) else {
             continue;
         };
+        let tie = discovered.tie(&quote!(<Self>::#ident), signature);
+        let DiscoveredParams { mut bindings, call_arguments, params, .. } = discovered;
+        bindings.insert(0, tie);
 
         let invoke = if on_record {
             let binding = if mutable { quote!(let mut __model) } else { quote!(let __model) };
@@ -618,6 +619,11 @@ fn parse_model(item: &syn::ItemStruct, module: &[Ident], cfgs: Vec<Attribute>) -
     let mut relations = Vec::new();
     for field in &fields.named {
         let ident = field.ident.clone()?;
+        // The generated code at the crate root reaches only the fields visible there, and Laravel
+        // gives a relation's accessor its field's visibility...
+        if !reaches(&field.vis, module.len()) {
+            continue;
+        }
         let field_cfgs = cfg_attributes(&field.attrs);
         if let Some(_relation) = field.attrs.iter().find(|attr| RELATION_ATTRIBUTES.iter().any(|name| last_segment_is(attr, name))) {
             relations.push((ident.clone(), ident.unraw().to_string(), field_cfgs));
@@ -667,6 +673,11 @@ fn option_inner(ty: &Type) -> Option<&Type> {
 
 fn last_segment_is(attr: &Attribute, name: &str) -> bool {
     attr.path().segments.last().is_some_and(|segment| segment.ident == name)
+}
+
+/// `cfg` attributes as text, to compare two items' conditions.
+fn cfg_key(cfgs: &[Attribute]) -> Vec<String> {
+    cfgs.iter().map(|attr| quote::ToTokens::to_token_stream(attr).to_string()).collect()
 }
 
 fn cfg_attributes(attrs: &[Attribute]) -> Vec<Attribute> {
@@ -826,24 +837,37 @@ fn discovered_models(scan: &ServiceScan) -> TokenStream2 {
     if models.models.is_empty() {
         return TokenStream2::new();
     }
+    // The `cfg`s each model and factory builds under: a scope, state, or method under other ones
+    // may be missing from the build, so it's left out...
+    let cfgs_of = |owner: &str| -> Option<Vec<String>> {
+        let model = |name: &str| models.models.iter().find(|model| model.name == name).map(|model| cfg_key(&model.cfgs));
+        model(owner).or_else(|| scan.factories.iter().find(|(_, factory)| factory == owner).and_then(|(model_name, _)| model(model_name)))
+    };
+    let mut found = (Vec::new(), Vec::new(), Vec::new());
     for block in &scan.impls {
+        let block_cfgs = cfg_key(&block.cfgs);
+        let builds_with_owner = block_cfgs.is_empty() || cfgs_of(&block.owner).is_some_and(|owner| owner == block_cfgs);
         for method in &block.methods {
+            if !builds_with_owner || !cfg_attributes(&method.attrs).is_empty() {
+                continue;
+            }
             let name = method.sig.ident.unraw().to_string();
             // A state, scope, or method the macro's module can't call is left out...
             let callable = reaches(&method.vis, block.depth);
             if is_state_method(method, &block.owner) {
                 if callable {
-                    models.states.push((block.owner.clone(), name));
+                    found.0.push((block.owner.clone(), name));
                 }
             } else if let Some(builder) = scope_kind(method) {
                 if callable {
-                    models.scopes.push((block.owner.clone(), name, builder));
+                    found.1.push((block.owner.clone(), name, builder));
                 }
-            } else if cfg_attributes(&method.attrs).is_empty() {
-                models.methods.push((block.owner.clone(), method.clone(), block.depth));
+            } else {
+                found.2.push((block.owner.clone(), method.clone(), block.depth));
             }
         }
     }
+    (models.states, models.scopes, models.methods) = found;
     let generated = generate_models(&models);
     quote! { ::prybox::__prybox_database! { #generated } }
 }
@@ -1091,11 +1115,12 @@ fn discovered_method(
     let rust_name = ident.unraw().to_string();
     let script_name = format!("{service}.{}", args.name.clone().unwrap_or_else(|| camel_case(&rust_name)));
 
-    let Some(DiscoveredParams { mut bindings, call_arguments, params }) =
-        discovered_params(signature, marked, &script_name, &scan.models, &scan.deserializable)?
-    else {
+    let Some(discovered) = discovered_params(signature, marked, &script_name, &scan.models, &scan.deserializable)? else {
         return Ok(None);
     };
+    let tie = discovered.tie(&quote!(<#path>::#ident), signature);
+    let DiscoveredParams { mut bindings, call_arguments, params, .. } = discovered;
+    bindings.insert(0, tie);
 
     let invoke = if shared_self {
         bindings.insert(0, quote!(let __service = ::laravel::resolve::<#path>().await?;));
@@ -1149,6 +1174,32 @@ struct DiscoveredParams {
     bindings: Vec<TokenStream2>,
     call_arguments: Vec<TokenStream2>,
     params: Vec<TokenStream2>,
+    /// For a parameter whose type only looks like one serde reads: `let __w = Arg::new();`, whose
+    /// type a call that never runs ties to the parameter's, since the type as the source wrote it
+    /// may not resolve where the glue is.
+    witnesses: Vec<TokenStream2>,
+    /// That call's arguments: each witness's value, and a placeholder for every other parameter.
+    tie_arguments: Vec<TokenStream2>,
+}
+
+impl DiscoveredParams {
+    /// The witnesses and the call that never runs, which go before the bindings, for a call to
+    /// `function` (such as `<Catalog>::price`).
+    fn tie(&self, function: &TokenStream2, signature: &syn::Signature) -> TokenStream2 {
+        if self.witnesses.is_empty() {
+            return TokenStream2::new();
+        }
+        let p = quote!(::prybox::__private);
+        let receiver = signature.receiver().map(|_| quote!(#p::unreachable_value(),));
+        let (witnesses, arguments) = (&self.witnesses, &self.tie_arguments);
+        quote! {
+            #(#witnesses)*
+            #[allow(unreachable_code, clippy::diverging_sub_expression, clippy::let_underscore_future)]
+            if false {
+                let _ = #function(#receiver #(#arguments),*);
+            }
+        }
+    }
 }
 
 /// The parameters of a method `discover!()` found, on a service or a model, or `None` when a script
@@ -1168,6 +1219,7 @@ fn discovered_params(
     let mut bindings = Vec::new();
     let mut call_arguments = Vec::new();
     let mut params = Vec::new();
+    let (mut witnesses, mut tie_arguments) = (Vec::new(), Vec::new());
     let mut index = 0usize;
     for (position, input) in signature.inputs.iter().enumerate() {
         let FnArg::Typed(typed) = input else { continue };
@@ -1176,6 +1228,12 @@ fn discovered_params(
             _ => (format_ident!("__argument_{}", position), format!("argument {}", position + 1)),
         };
         let ty = &*typed.ty;
+        let witness = format_ident!("{}_type", binding);
+        tie_arguments.push(if deserializable(ty, crate_types) && !marked && !is_model_type(ty, models) {
+            quote!(#witness.value())
+        } else {
+            quote!(#p::unreachable_value())
+        });
         let mut param = || {
             let ty_string = quote!(#ty).to_string().replace(' ', "");
             params.push(quote!((#param_name, #ty_string)));
@@ -1200,16 +1258,28 @@ fn discovered_params(
             let at = param();
             bindings.push(quote!(let #binding = #p::optional_model_argument(&__args, #at, #script_name, #param_name).await?;));
             call_arguments.push(quote!(#binding));
-        } else if marked || deserializable(ty, crate_types) {
+        } else if marked {
             let at = param();
             bindings.push(quote!(let #binding = #p::argument(&__args, #at, #script_name, #param_name)?;));
+            call_arguments.push(quote!(#binding));
+        } else if deserializable(ty, crate_types) {
+            // The type's name says serde reads it, which a type of the app's own can belie, so
+            // one that doesn't fails when called rather than breaks the build...
+            let at = param();
+            witnesses.push(quote!(let #witness = #p::Arg::new();));
+            bindings.push(quote! {
+                let #binding = {
+                    use #p::{InferredDeserialize as _, InferredFallback as _};
+                    (&&#witness).inferred_argument(&__args, #at, #script_name, #param_name)?
+                };
+            });
             call_arguments.push(quote!(#binding));
         } else {
             // A type serde may not read would break the build, so only obvious ones qualify...
             return Ok(None);
         }
     }
-    Ok(Some(DiscoveredParams { bindings, call_arguments, params }))
+    Ok(Some(DiscoveredParams { bindings, call_arguments, params, witnesses, tie_arguments }))
 }
 
 /// Whether `ty` names one of the crate's models, as in `User` or `crate::models::User`.

@@ -875,8 +875,9 @@ async fn services_macro_finds_container_services(app: Application) {
     seed(&app).await;
     assert_eq!(
         eval(&app, "Object.keys(Catalog)").await,
-        json!(["check", "loanCount", "options", "sameAuthor", "search", "searches"]),
-        "pub &self methods scripts can call; not &mut self, pub(crate), skip, or parameters serde can't read"
+        json!(["check", "loanCount", "options", "rank", "sameAuthor", "search", "searches"]),
+        "pub &self methods scripts can call; not &mut self, pub(crate), skip, or parameters serde can't read \
+         (`rank` takes the catalog's own `Value`, which only looks like one)"
     );
     assert_eq!(eval(&app, r#"await Catalog.search("u")"#).await, json!(["Dune", "Ulysses"]));
     assert_eq!(eval(&app, r#"await Catalog.search("u", 1)"#).await, json!(["Dune"]));
@@ -1700,6 +1701,11 @@ async fn databases_enforce_the_session_modes(app: Application) {
     };
     let (code, report) = pry_json(&app, &format!("await db.scalar({setting:?})"), &["--read-only"]).await;
     assert_eq!((code, report["result"].clone()), (0, expected), "read-only, in the database: {report}");
+    // ...on named connections as well: `reporting` is SQLite in every run...
+    let (code, report) = pry_json(&app, r#"await db.connection("reporting").scalar("pragma query_only")"#, &["--read-only"]).await;
+    assert_eq!((code, report["result"].clone()), (0, json!(1)), "read-only, on a named connection: {report}");
+    let (code, report) = pry_json(&app, r#"await db.connection("reporting").scalar("pragma query_only(0)")"#, &["--read-only"]).await;
+    assert_eq!(code, 3, "a pragma that sets with parentheses is a write: {report}");
 
     let timeout = match driver.as_str().unwrap() {
         "PostgreSQL" => Some(("show statement_timeout", json!("5s"))),
@@ -1741,6 +1747,18 @@ async fn sessions_keep_their_transactions(app: Application) {
     let (code, _) = pry_json(&app, r#"await db.books.where("title", "Dune").update({ pages: 1 }); await db.transaction(async () => { await db.books.where("title", "Emma").update({ pages: 1 }); })"#, &["--dry-run"]).await;
     assert_eq!(code, 0);
     assert_eq!(eval(&app, r#"await db.books.where("pages", 1).count()"#).await, json!(0));
+
+    // The guard reads one statement at a time, so it refuses a second one that could commit...
+    let (code, report) = pry_json(&app, r#"await db.books.where("title", "Dune").update({ pages: 999 }); await db.query("select 1 as n; commit")"#, &["--dry-run"]).await;
+    assert_eq!(code, 3, "{report}");
+    assert!(report["error"]["message"].as_str().unwrap().contains("more than one statement"), "{report}");
+    let (code, _) = pry_json(&app, r#"await db.query("select '\'; commit; --'")"#, &["--read-only"]).await;
+    assert_eq!(code, 3, "a backslash in a string doesn't hide the second statement");
+    assert_eq!(eval(&app, r#"await db.books.where("pages", 999).count()"#).await, json!(0));
+
+    // ...and a statement whose effect outlives the rollback, such as a SQLite setting.
+    let (code, report) = pry_json(&app, r#"await db.execute("pragma user_version = 7")"#, &["--dry-run"]).await;
+    assert_eq!(code, 3, "{report}");
 
     // ...and on MySQL and MariaDB, which commit before DDL, a dry run refuses it.
     let driver = eval(&app, "await db.driver()").await;
@@ -1906,6 +1924,38 @@ fn serve_never_loosens_its_starting_mode() {
     assert_eq!(lines[3]["error"]["name"], json!("ReadOnlyError"));
 }
 
+#[test]
+fn serve_keeps_stricter_requests_in_their_own_session() {
+    // Code a read-only request left pending never resumes under the server's looser mode...
+    let input = [
+        r#"{"id": 1, "mode": "read-only", "code": "var resume; var later = new Promise(r => { resume = r }).then(async () => (await prybox.describe()).mode); 1"}"#,
+        r#"{"id": 2, "code": "typeof resume"}"#,
+        r#"{"id": 3, "mode": "read-only", "code": "resume(); await later"}"#,
+    ]
+    .join("\n");
+    let (lines, code) = run_binary("serve-modes", &["pry", "--serve"], &input, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(lines[2]["result"], json!("undefined"), "the server's own session doesn't see it: {}", lines[2]);
+    assert_eq!(lines[3]["result"], json!("read-only"), "{}", lines[3]);
+}
+
+#[test]
+fn machine_output_reports_setup_failures_on_stdout() {
+    let (lines, code) = run_binary("serve-missing", &["pry", "--serve", "-i", "/nonexistent/prybox.js"], "", &[]);
+    assert_eq!(code, 1);
+    assert_eq!((lines[0]["ready"].clone(), lines[0]["v"].clone()), (json!(false), json!(1)), "{lines:?}");
+    let (lines, code) = run_binary("describe-missing", &["pry", "--describe", "-i", "/nonexistent/prybox.js"], "", &[]);
+    assert_eq!(code, 1);
+    assert_eq!((lines[0]["ok"].clone(), lines[0]["phase"].clone()), (json!(false), json!("setup")), "{lines:?}");
+
+    // A timeout in an included file is still a timeout...
+    let busy = std::env::temp_dir().join(format!("prybox-busy-{}.js", std::process::id()));
+    std::fs::write(&busy, "while (true) {}").unwrap();
+    let (lines, code) = run_binary("include-timeout", &["pry", "--json", "-e", "1", "--timeout", "0.1", "-i", busy.to_str().unwrap()], "", &[]);
+    let _ = std::fs::remove_file(&busy);
+    assert_eq!((code, lines[0]["error"]["name"].clone()), (124, json!("TimeoutError")), "{lines:?}");
+}
+
 // -------------------------------------------------------------------------------------------------
 // describe(), and one shape for what scripts read
 // -------------------------------------------------------------------------------------------------
@@ -1944,6 +1994,19 @@ async fn scripts_read_one_consistent_shape(app: Application) {
         (await Book.first()).created_at.endsWith("Z"),
     ]"#;
     assert_eq!(eval(&app, script).await, json!([true, [1, "Dune"], true, true]), "camelCase keys, plain bindings, one date format");
+    let parsed = eval(&app, r#"JSON.parse('{"__proto__": {"x": 1}, "a": 2}')"#).await;
+    assert_eq!(parsed, json!({ "__proto__": { "x": 1 }, "a": 2 }), "every key survives, `__proto__` too");
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn discover_leaves_out_what_the_build_cant_reach(app: Application) {
+    let user = eval(&app, r#"(await prybox.describe()).models.find(m => m.name === "User")"#).await;
+    let scopes = user["scopes"].as_array().unwrap();
+    assert!(scopes.contains(&json!("admins")) && !scopes.iter().any(|scope| scope.as_str().unwrap().starts_with("testing")), "a cfg(test) scope: {user}");
+    // An app type named `Value` builds, and fails only when a script passes one...
+    let (code, report) = pry_json(&app, "await Catalog.rank(1)", &[]).await;
+    assert_eq!(code, 1, "{report}");
+    assert!(report["error"]["message"].as_str().unwrap().contains("doesn't implement serde's `Deserialize`"), "{report}");
 }
 
 #[laravel::test(app = app::testing::create)]

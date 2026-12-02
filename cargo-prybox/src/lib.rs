@@ -250,7 +250,7 @@ fn find_code(source: &str, needle: &str, from: usize) -> Option<usize> {
     let bytes = source.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if i >= from && source[i..].starts_with(needle) {
+        if i >= from && bytes[i..].starts_with(needle.as_bytes()) {
             return Some(i);
         }
         match bytes[i] {
@@ -336,6 +336,12 @@ mod tests {
 }
 "#
         );
+    }
+
+    #[test]
+    fn reads_past_non_ascii_source() {
+        let edited = edited("fn café() {} // naïve\nfn setup() { Application::configure(); }");
+        assert!(edited.contains("providers.add(prybox::Prybox::provider());"), "{edited}");
     }
 
     #[test]

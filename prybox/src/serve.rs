@@ -14,6 +14,9 @@
 //!
 //! A request may tighten the session's mode for itself (`"mode": "read-only"`), never loosen it:
 //! a server that started read-only, as production does, stays read-only whatever a client sends.
+//! Each mode has a session of its own, so variables set in a read-only request carry over to the
+//! next read-only one, not to the server's own mode. Its pending promises stay there too: code a
+//! stricter request started never resumes under a looser one.
 
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -85,12 +88,12 @@ fn failure(id: &Json, name: &str, message: impl Into<String>) -> Json {
 
 pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<u8> {
     let logs: Arc<Mutex<Vec<(LogLevel, String)>>> = Arc::default();
-    let start = || {
+    let boot = |mode: Mode| {
         let sink = Arc::clone(&logs);
         Session::start(
             app,
             SessionOptions {
-                mode: options.mode,
+                mode,
                 timeout: options.timeout,
                 relax_declarations: true,
                 origin: "serve".into(),
@@ -98,10 +101,22 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
             },
         )
     };
-    let mut session = start().await?;
-    if let Err(message) = include(&session, &options.includes).await {
-        send(&json!({ "ready": false, "error": message }));
-        return Ok(1);
+    // A session in `mode`, with the --include files run...
+    let (boot, includes) = (&boot, &options.includes);
+    let start = |mode: Mode| async move {
+        let session = boot(mode).await.map_err(|error| format!("{error:#}"))?;
+        include(&session, includes).await?;
+        Ok::<_, String>(session)
+    };
+    // The server's own mode's session, then the stricter modes', started when a request asks...
+    let mut sessions: [Option<Session>; 3] = [None, None, None];
+    let base = usize::from(strictness(options.mode));
+    match start(options.mode).await {
+        Ok(session) => sessions[base] = Some(session),
+        Err(message) => {
+            send(&json!({ "ready": false, "v": crate::headless::ENVELOPE, "error": message }));
+            return Ok(1);
+        }
     }
     logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
 
@@ -140,6 +155,7 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
         let op = request.op.as_deref().unwrap_or(if request.code.is_some() { "eval" } else { "" });
         match op {
             "describe" => {
+                let Some(session) = &sessions[base] else { continue };
                 let evaluation = session.eval("await prybox.describe()").await;
                 let logs = std::mem::take(&mut *logs.lock().unwrap_or_else(PoisonError::into_inner));
                 let mut answer = serde_json::Map::new();
@@ -154,19 +170,19 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
                 send(&json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": null }));
                 break;
             }
-            // A fresh session: no variables, the schema read again...
-            "reset" => match start().await {
-                Ok(fresh) => {
-                    session = fresh;
-                    let included = include(&session, &options.includes).await;
-                    logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
-                    send(&match included {
-                        Ok(()) => json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": null }),
-                        Err(message) => failure(&id, "Error", message),
-                    });
-                }
-                Err(error) => send(&failure(&id, "Error", format!("{error:#}"))),
-            },
+            // Fresh sessions: no variables, the schema read again...
+            "reset" => {
+                sessions = [None, None, None];
+                let started = start(options.mode).await;
+                logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                send(&match started {
+                    Ok(fresh) => {
+                        sessions[base] = Some(fresh);
+                        json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": null })
+                    }
+                    Err(message) => failure(&id, "Error", message),
+                });
+            }
             "eval" => {
                 let Some(code) = request.code else {
                     send(&failure(&id, "ProtocolError", "an eval request needs `code`"));
@@ -196,10 +212,20 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
                     Some(_) => None,
                     None => options.timeout,
                 };
-                session.set_mode(mode);
+                let slot = usize::from(strictness(mode));
+                if sessions[slot].is_none() {
+                    match start(mode).await {
+                        Ok(session) => sessions[slot] = Some(session),
+                        Err(message) => {
+                            logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                            send(&failure(&id, "Error", message));
+                            continue;
+                        }
+                    }
+                }
+                let Some(session) = &sessions[slot] else { continue };
                 session.set_timeout(timeout);
                 let evaluation = session.eval(&code).await;
-                session.set_mode(options.mode);
                 session.set_timeout(options.timeout);
 
                 let logs = std::mem::take(&mut *logs.lock().unwrap_or_else(PoisonError::into_inner));

@@ -68,7 +68,7 @@ Read-only mode has four layers:
 
 1. **Bindings** that write refuse to run.
 2. **A database guard** (`DatabaseManager::before_executing`, scoped to prybox evaluations) rejects any statement that isn't plainly a read, so `db.query("delete ... returning *")` is caught too. It only applies inside a prybox evaluation, so the rest of the app is unaffected.
-3. **The database itself** enforces it where it can. PostgreSQL makes the transaction read-only (`SET TRANSACTION READ ONLY`), and SQLite turns on `PRAGMA query_only`. MySQL and MariaDB can't change a transaction that has begun, so there the other layers do the work.
+3. **The database itself** enforces it where it can, on every connection the session opens a transaction on. PostgreSQL makes the transaction read-only (`SET TRANSACTION READ ONLY`), and SQLite turns on `PRAGMA query_only`. MySQL and MariaDB can't change a transaction that has begun, so there the other layers do the work.
 4. **Every evaluation runs in a transaction that always rolls back.** A script that catches a refusal and carries on still leaves no trace.
 
 ## Transaction control and DDL
@@ -76,6 +76,12 @@ Read-only mode has four layers:
 In read-only and dry-run sessions, a statement that would end the session's transaction (`BEGIN`, `START`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, `END`, `ABORT`) is refused. Use `db.transaction(..)` instead.
 
 On MySQL and MariaDB, a dry run also refuses DDL and the other statements those databases commit the transaction before running (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `RENAME`, `LOCK`, `GRANT`, ...), because the dry run couldn't roll them back.
+
+A dry run also refuses statements whose effect outlives a rollback: SQLite's `PRAGMA` settings, `ATTACH`, `DETACH`, and `VACUUM`, and MySQL's `SET GLOBAL` and `SET PERSIST`. Read-only mode counts a `PRAGMA` as a read only when it reports: `PRAGMA name` without an argument, or one of the schema and check pragmas such as `table_info(..)`.
+
+The guard reads one statement at a time, so in both modes it refuses SQL holding more than one (`select 1; commit`). Send each statement on its own.
+
+**What a rollback can't undo.** A dry run rolls back rows, not everything a write touches. On PostgreSQL, an insert still advances the table's sequence, so the next real ID skips the ones the dry run used. On MySQL, the same goes for `AUTO_INCREMENT` counters, and a table on a non-transactional engine such as MyISAM keeps the write. Run a dry run against such tables on a copy of the database.
 
 ## Timeouts reach the server
 
@@ -93,14 +99,13 @@ A slow query then stops on the server, not just in prybox. In normal mode there'
 
 Both modes cover every database connection.
 
-- **Read-only:** the database guard runs for all of them.
-- **Dry-run:** it opens a rollback transaction on several kinds of connection, each inside the last, so Laravel's queries join the right one:
-  - the default connection;
-  - each model's `#[model(connection = "..")]`;
-  - the connections the script names (`db.connection("reporting")`);
-  - the connections the session used before.
+Read-only and dry-run sessions open a rollback transaction, hardened as above, on several kinds of connection, each inside the last, so Laravel's queries join the right one:
+- the default connection;
+- each model's `#[model(connection = "..")]`;
+- the connections the script names (`db.connection("reporting")`);
+- the connections the session used before.
 
-  A dry-run write on any other connection is refused, never kept. That only happens when app code writes to a connection the session has never seen. Using that connection before any `db.transaction(..)` covers it.
+The database guard runs on every connection. A dry-run write on a connection without a session transaction is refused, never kept. That only happens when app code writes to a connection the session has never seen. Using that connection before any `db.transaction(..)` covers it.
 
 Requests to your routes run in a context of their own, outside the session's transactions. So read-only and dry-run sessions refuse a handler's database writes rather than roll them back. On a database with a single connection, such as in-memory SQLite, a read-only or dry-run session's transaction holds that connection, so the request waits for it.
 

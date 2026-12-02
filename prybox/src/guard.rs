@@ -82,7 +82,14 @@ pub enum Effect {
 /// Returns a `ReadOnlyError` or `DryRunError` that the script sees as a thrown error.
 pub fn check(mode: Mode, effect: Effect, action: &str) -> Result<(), HostError> {
     match (mode, effect) {
-        (Mode::Normal, _) | (_, Effect::Read) | (Mode::DryRun, Effect::DatabaseWrite | Effect::QueuePush) => Ok(()),
+        (Mode::Normal, _) | (_, Effect::Read) | (Mode::DryRun, Effect::DatabaseWrite) => Ok(()),
+        // The rollback transaction holds a queued job until the commit that never comes, so a dry
+        // run may queue only with the database feature...
+        (Mode::DryRun, Effect::QueuePush) if cfg!(feature = "database") => Ok(()),
+        (Mode::DryRun, Effect::QueuePush) => Err(HostError::kind(
+            "DryRunError",
+            format!("{action} would reach the queue: this build has no database transaction to hold it, so it is not allowed in a dry run"),
+        )),
         (Mode::ReadOnly, _) => Err(HostError::kind(
             "ReadOnlyError",
             format!("{action} is not allowed in read-only mode"),
@@ -127,9 +134,13 @@ pub fn current() -> Option<Mode> {
 /// The check is conservative: anything it doesn't recognize as a read counts as a write. It
 /// skips leading comments, then accepts `SELECT`, `WITH` (unless the statement mentions a write
 /// keyword, such as a data-modifying CTE), `EXPLAIN` without `ANALYZE`, `SHOW`, `DESCRIBE`,
-/// `VALUES`, and `PRAGMA` without an assignment.
+/// `VALUES`, and a `PRAGMA` that reads: one that reports a setting, without an assignment, or one
+/// of SQLite's schema and check pragmas. More than one statement doesn't count as a read.
 #[must_use]
 pub fn is_read_only_sql(sql: &str) -> bool {
+    if is_several_statements(sql) {
+        return false;
+    }
     let words = sql_words(sql);
     let Some(first) = words.first() else { return true };
     let mentions_write = || {
@@ -146,13 +157,58 @@ pub fn is_read_only_sql(sql: &str) -> bool {
         "SELECT" | "WITH" | "VALUES" | "TABLE" => !mentions_write(),
         "EXPLAIN" => !words.iter().any(|word| word == "ANALYZE") || !mentions_write(),
         "SHOW" | "DESCRIBE" | "DESC" => true,
-        "PRAGMA" => !sql.contains('='),
+        "PRAGMA" => pragma_reads(sql, &words),
         _ => false,
     }
 }
 
-/// The SQL's words outside strings, quoted identifiers, and comments, upper-cased.
+/// Whether a SQLite `PRAGMA` only reads. A pragma with an argument, `PRAGMA name = value` or
+/// `PRAGMA name(value)`, sets the value, except for the pragmas that take a table or index to
+/// report on. A few without an argument act, such as `PRAGMA optimize`.
+fn pragma_reads(sql: &str, words: &[String]) -> bool {
+    const REPORTS: &[&str] = &[
+        "TABLE_INFO", "TABLE_XINFO", "TABLE_LIST", "INDEX_INFO", "INDEX_XINFO", "INDEX_LIST",
+        "FOREIGN_KEY_LIST", "FOREIGN_KEY_CHECK", "INTEGRITY_CHECK", "QUICK_CHECK",
+    ];
+    const ACTS: &[&str] = &["OPTIMIZE", "WAL_CHECKPOINT", "SHRINK_MEMORY", "INCREMENTAL_VACUUM"];
+    if sql.contains('=') {
+        return false;
+    }
+    // `PRAGMA name` or `PRAGMA schema.name`...
+    let head = sql.split('(').next().unwrap_or(sql);
+    let name = if head.contains('.') { words.get(2) } else { words.get(1) };
+    let Some(name) = name.map(String::as_str) else { return false };
+    if sql.contains('(') {
+        REPORTS.contains(&name)
+    } else {
+        !ACTS.contains(&name)
+    }
+}
+
+/// Whether `sql` holds more than one statement, as either way of reading a backslash in a string
+/// sees it: MySQL's, as an escape, or the SQL standard's, as itself.
+fn is_several_statements(sql: &str) -> bool {
+    [true, false].into_iter().any(|backslash_escapes| {
+        let words = scan(sql, backslash_escapes);
+        words.iter().position(|word| word == ";").is_some_and(|end| words[end..].iter().any(|word| word != ";"))
+    })
+}
+
+/// The SQL's words outside strings, quoted identifiers, and comments, upper-cased, as either way of
+/// reading a backslash in a string sees them: the words one reading hides in a string, the other
+/// may not, so a check over them misses neither.
 fn sql_words(sql: &str) -> Vec<String> {
+    let mut words = scan(sql, false);
+    let escaped = scan(sql, true);
+    if escaped != words {
+        words.extend(escaped);
+    }
+    words.retain(|word| word != ";");
+    words
+}
+
+/// The SQL's words, and each `;`, outside strings, quoted identifiers, and comments, upper-cased.
+fn scan(sql: &str, backslash_escapes: bool) -> Vec<String> {
     let mut words = Vec::new();
     let mut chars = sql.chars().peekable();
     let mut word = String::new();
@@ -173,7 +229,7 @@ fn sql_words(sql: &str) -> Vec<String> {
                     if next == c && !escaped {
                         break;
                     }
-                    escaped = next == '\\' && !escaped;
+                    escaped = backslash_escapes && next == '\\' && !escaped;
                 }
             }
             '-' if chars.peek() == Some(&'-') => {
@@ -196,6 +252,10 @@ fn sql_words(sql: &str) -> Vec<String> {
                 }
             }
             c if c.is_alphanumeric() || c == '_' => word.push(c),
+            ';' => {
+                flush(&mut word, &mut words);
+                words.push(";".into());
+            }
             _ => flush(&mut word, &mut words),
         }
     }
@@ -233,6 +293,18 @@ fn commits_implicitly(first: &str) -> bool {
     )
 }
 
+#[cfg(feature = "database")]
+/// The statements whose effect a rollback doesn't undo: SQLite's settings and attached files, and
+/// MySQL's server-wide settings.
+fn survives_rollback(words: &[String]) -> bool {
+    let first = words.first().map_or("", String::as_str);
+    match first {
+        "PRAGMA" | "ATTACH" | "DETACH" | "VACUUM" => true,
+        "SET" => words.iter().any(|word| matches!(word.as_str(), "GLOBAL" | "PERSIST" | "PERSIST_ONLY")),
+        _ => false,
+    }
+}
+
 /// Register the database guard on the application's database manager.
 #[cfg(feature = "database")]
 pub(crate) fn install_database_guard(manager: &laravel::db::DatabaseManager) {
@@ -240,6 +312,11 @@ pub(crate) fn install_database_guard(manager: &laravel::db::DatabaseManager) {
         let Ok(scope) = SCOPE.try_with(Clone::clone) else { return Ok(()) };
         if scope.mode == Mode::Normal || INTERNAL.try_with(|()| ()).is_ok() {
             return Ok(());
+        }
+        // The guard reads one statement: a `COMMIT` after a `SELECT` would end the session's
+        // transaction unseen...
+        if is_several_statements(&query.sql) {
+            return Err(MultipleStatements(query.sql.clone()).into());
         }
         let words = sql_words(&query.sql);
         let first = words.first().map_or("", String::as_str);
@@ -253,57 +330,75 @@ pub(crate) fn install_database_guard(manager: &laravel::db::DatabaseManager) {
         if scope.mode == Mode::ReadOnly {
             return Err(ReadOnlyViolation(query.sql.clone()).into());
         }
+        let refused = |reason| DryRunViolation { connection: query.connection.clone(), reason };
         if matches!(query.driver, laravel::db::Driver::MySql | laravel::db::Driver::MariaDb) && commits_implicitly(first) {
-            return Err(DryRunViolation { connection: query.connection.clone(), in_request: false, commits: Some(first.to_owned()) }.into());
+            return Err(refused(DryRunRefusal::CommitsImplicitly(first.to_owned())).into());
+        }
+        if survives_rollback(&words) {
+            return Err(refused(DryRunRefusal::SurvivesRollback(first.to_owned())).into());
         }
         // A request to the app's own routes runs in a context of its own, outside the session's
         // transactions, so nothing would roll its writes back...
         if laravel::context::Context::current().is_some_and(|context| context.is_request()) {
-            return Err(DryRunViolation { connection: query.connection.clone(), in_request: true, commits: None }.into());
+            return Err(refused(DryRunRefusal::InRequest).into());
         }
         // A dry run writes only where a session transaction will roll the write back...
         let covered = scope.covered.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&query.connection);
         if covered {
             Ok(())
         } else {
-            Err(DryRunViolation { connection: query.connection.clone(), in_request: false, commits: None }.into())
+            Err(refused(DryRunRefusal::Uncovered).into())
         }
     });
 }
 
-/// A dry-run write on a connection with no session transaction to roll it back.
+/// A dry-run statement the dry run couldn't roll back.
 #[derive(Debug)]
 pub struct DryRunViolation {
-    /// The connection the write was for.
+    /// The connection the statement was for.
     pub connection: String,
-    /// Whether a request to the app's routes made the write.
-    pub in_request: bool,
-    /// The statement, such as `ALTER`, that MySQL commits the transaction before running.
-    pub commits: Option<String>,
+    /// Why the rollback wouldn't undo it.
+    pub reason: DryRunRefusal,
+}
+
+/// Why a dry run refused a statement.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum DryRunRefusal {
+    /// The connection has no session transaction.
+    Uncovered,
+    /// A request to the app's routes made the write, outside the session's transactions.
+    InRequest,
+    /// MySQL and MariaDB commit the transaction before running this statement, such as `ALTER`.
+    CommitsImplicitly(String),
+    /// The statement's effect outlives a rollback, such as a SQLite `PRAGMA` setting.
+    SurvivesRollback(String),
 }
 
 impl fmt::Display for DryRunViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(statement) = &self.commits {
-            return write!(
+        match &self.reason {
+            DryRunRefusal::CommitsImplicitly(statement) => write!(
                 f,
                 "the dry run refused a {statement} statement: MySQL and MariaDB commit the transaction before running it, \
                  so the dry run couldn't roll anything back"
-            );
-        }
-        if self.in_request {
-            return write!(
+            ),
+            DryRunRefusal::SurvivesRollback(statement) => write!(
+                f,
+                "the dry run refused a {statement} statement: its effect outlives the rollback that ends the dry run"
+            ),
+            DryRunRefusal::InRequest => write!(
                 f,
                 "the dry run refused a write by a request to the app's routes: requests run outside the dry run's \
                  transaction, so it couldn't roll the write back"
-            );
+            ),
+            DryRunRefusal::Uncovered => write!(
+                f,
+                "the dry run refused a write on the `{}` connection, which it has no transaction on to roll back; \
+                 use the connection in the script before any db.transaction(), as in db.connection(\"{}\")",
+                self.connection, self.connection
+            ),
         }
-        write!(
-            f,
-            "the dry run refused a write on the `{}` connection, which it has no transaction on to roll back; \
-             use the connection in the script before any db.transaction(), as in db.connection(\"{}\")",
-            self.connection, self.connection
-        )
     }
 }
 
@@ -335,6 +430,20 @@ impl fmt::Display for TransactionControl {
 }
 
 impl std::error::Error for TransactionControl {}
+
+/// SQL holding more than one statement, which read-only and dry-run sessions refuse: the guard
+/// checks one statement at a time.
+#[derive(Debug)]
+pub struct MultipleStatements(pub String);
+
+impl fmt::Display for MultipleStatements {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sql: String = self.0.chars().take(80).collect();
+        write!(f, "`{sql}` holds more than one statement; send each statement on its own")
+    }
+}
+
+impl std::error::Error for MultipleStatements {}
 
 /// One evaluation, as the audit hook sees it.
 #[derive(Clone, Debug, serde::Serialize)]
@@ -498,12 +607,33 @@ mod tests {
     }
 
     #[test]
+    fn reads_one_statement_at_a_time() {
+        assert!(!is_several_statements("select 1;"));
+        assert!(!is_several_statements("select ';' as a; -- ; commit"));
+        assert!(is_several_statements("select 1; commit"));
+        // SQLite and PostgreSQL read `'\'` as a whole string, MySQL as an open one: either way counts...
+        assert!(is_several_statements("select '\\'; commit; --'"));
+        assert!(!is_read_only_sql("select 1; select 2"));
+    }
+
+    #[test]
+    fn only_reading_pragmas_are_reads() {
+        assert!(is_read_only_sql("PRAGMA query_only"));
+        assert!(is_read_only_sql("pragma main.table_info(books)"));
+        assert!(is_read_only_sql("PRAGMA index_list('books')"));
+        assert!(!is_read_only_sql("PRAGMA query_only(0)"));
+        assert!(!is_read_only_sql("PRAGMA main.user_version(7)"));
+        assert!(!is_read_only_sql("PRAGMA optimize"));
+        assert!(!is_read_only_sql("PRAGMA wal_checkpoint(TRUNCATE)"));
+    }
+
+    #[test]
     fn modes_allow_the_right_effects() {
         assert!(check(Mode::Normal, Effect::External, "x").is_ok());
         assert!(check(Mode::ReadOnly, Effect::Read, "x").is_ok());
         assert_eq!(check(Mode::ReadOnly, Effect::DatabaseWrite, "x").unwrap_err().kind, "ReadOnlyError");
         assert!(check(Mode::DryRun, Effect::DatabaseWrite, "x").is_ok());
-        assert!(check(Mode::DryRun, Effect::QueuePush, "x").is_ok());
+        assert_eq!(check(Mode::DryRun, Effect::QueuePush, "x").is_ok(), cfg!(feature = "database"));
         assert_eq!(check(Mode::DryRun, Effect::External, "x").unwrap_err().kind, "DryRunError");
     }
 }

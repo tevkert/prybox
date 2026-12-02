@@ -1,6 +1,6 @@
 //! Scripts that go through the application's real models.
 //!
-//! `prybox::models!()` (in `src/models/mod.rs`) implements [`PryModel`] for each `#[model]`
+//! `prybox::discover!()` (at the crate root) implements [`PryModel`] for each `#[model]`
 //! struct and registers it, the way Laravel discovers `#[command]` functions. A script then gets
 //! a global per model, such as `User`, whose writes go through the model: `create` hashes
 //! `PasswordHash` columns and runs the model's hooks and events, `update` and `delete` load each
@@ -17,7 +17,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::bindings::tables::Plan;
 
-/// A model prybox can drive from scripts. `prybox::models!()` implements it; you don't.
+/// A model prybox can drive from scripts. `prybox::discover!()` implements it; you don't.
 #[doc(hidden)]
 pub trait PryModel: Model + serde::Serialize {
     /// The struct's name, which is the script's global, such as `User`.
@@ -226,7 +226,7 @@ impl std::fmt::Debug for ModelOps {
     }
 }
 
-/// A model that `prybox::models!()` registered.
+/// A model that `prybox::discover!()` registered.
 #[doc(hidden)]
 pub struct ModelRegistration {
     pub ops: fn() -> ModelOps,

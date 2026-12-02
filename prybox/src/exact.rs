@@ -39,41 +39,89 @@ pub(crate) fn large_integer(text: &str) -> Option<Json> {
 }
 
 
-/// `value` with each string that [`large_integer`] reads as an integer made that number again, or
-/// `None` when it has none.
-pub(crate) fn with_large_integers(value: &Json) -> Option<Json> {
-    fn restore(value: &mut Json) -> bool {
+/// The string a deserialization error rejected where the destination wanted a number, when it's
+/// an integer that crossed into JavaScript as digits.
+fn rejected_integer(error: &str) -> Option<&str> {
+    const REJECTED: &str = "invalid type: string \"";
+    let rest = &error[error.find(REJECTED)? + REJECTED.len()..];
+    let text = &rest[..rest.find('"')?];
+    large_integer(text).is_some().then_some(text)
+}
+
+/// `value` with each string equal to `text` made the integer it spells, or `None` when it has none.
+fn with_integer(value: &Json, text: &str) -> Option<Json> {
+    fn restore(value: &mut Json, text: &str, number: &Json) -> bool {
         match value {
-            Json::String(text) => match large_integer(text) {
-                Some(number) => {
-                    *value = number;
-                    true
-                }
-                None => false,
-            },
-            Json::Array(items) => items.iter_mut().fold(false, |changed, item| restore(item) | changed),
-            Json::Object(fields) => fields.values_mut().fold(false, |changed, field| restore(field) | changed),
+            Json::String(string) if string == text => {
+                *value = number.clone();
+                true
+            }
+            Json::Array(items) => items.iter_mut().fold(false, |changed, item| restore(item, text, number) | changed),
+            Json::Object(fields) => fields.values_mut().fold(false, |changed, field| restore(field, text, number) | changed),
             _ => false,
         }
     }
+    let number = large_integer(text)?;
     let mut copy = value.clone();
-    restore(&mut copy).then_some(copy)
+    restore(&mut copy, text, &number).then_some(copy)
 }
 
-/// Deserialize a script's value. A value that doesn't fit is tried again with its large-integer
-/// strings as numbers, so a 64-bit ID that crossed into JavaScript as digits fits an `i64` field,
-/// while a string field of digits stays a string. The retry turns every such string into a
-/// number, so a value that needs it can't also hold text of more than 15 digits.
+/// How many large integers one value may hold that a retry turns back into numbers.
+const RETRIES: usize = 32;
+
+/// Build a `T` from a script's value with `attempt`. Where it rejects a string of digits because
+/// it wanted a number, the string is a 64-bit ID that crossed into JavaScript as digits, so the
+/// attempt runs again with that string a number. Only the strings the destination rejects change:
+/// a string field, or a `serde_json::Value`, keeps its digits.
 ///
 /// # Errors
 ///
-/// Fails, with the first attempt's error, when neither fits.
+/// Fails with the first attempt's error when no retry fits.
+pub(crate) async fn restoring<T, E, F, Fut>(value: Json, attempt: F) -> Result<T, E>
+where
+    E: std::fmt::Display,
+    F: Fn(Json) -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    let mut current = value;
+    let mut first = None;
+    for _ in 0..=RETRIES {
+        let error = match attempt(current.clone()).await {
+            Ok(built) => return Ok(built),
+            Err(error) => error,
+        };
+        let next = rejected_integer(&format!("{error:#}")).and_then(|text| with_integer(&current, text));
+        first.get_or_insert(error);
+        match next {
+            Some(next) => current = next,
+            None => break,
+        }
+    }
+    Err(first.expect("the loop ran at least once"))
+}
+
+/// Deserialize a script's value, as [`restoring`] does: a large integer that crossed into
+/// JavaScript as digits fits an `i64` field again, and every other string stays a string.
+///
+/// # Errors
+///
+/// Fails, with the first attempt's error, when nothing fits.
 pub(crate) fn deserialize<T: serde::de::DeserializeOwned>(value: Json) -> Result<T, serde_json::Error> {
-    let retry = with_large_integers(&value);
-    serde_json::from_value(value).or_else(|error| match retry {
-        Some(numbers) => serde_json::from_value(numbers).map_err(|_| error),
-        None => Err(error),
-    })
+    let mut current = value;
+    let mut first = None;
+    for _ in 0..=RETRIES {
+        let error = match serde_json::from_value(current.clone()) {
+            Ok(built) => return Ok(built),
+            Err(error) => error,
+        };
+        let next = rejected_integer(&error.to_string()).and_then(|text| with_integer(&current, text));
+        first.get_or_insert(error);
+        match next {
+            Some(next) => current = next,
+            None => break,
+        }
+    }
+    Err(first.expect("the loop ran at least once"))
 }
 
 #[cfg(test)]
@@ -106,8 +154,37 @@ mod exact_integer_tests {
         // A text field of digits below 2^53, such as a card number, stays text...
         let job: Job = deserialize(json!({ "id": "9007199254740993", "phone": "4111111111111111" })).unwrap();
         assert_eq!(job, Job { id: 9_007_199_254_740_993, phone: "4111111111111111".into() });
-        // ...and so does a long one, when nothing else in the value needs the retry.
+        // ...and so does a long one...
         let text: String = deserialize(json!("9007199254740993")).unwrap();
         assert_eq!(text, "9007199254740993");
+    }
+
+    #[test]
+    fn converts_only_the_strings_the_destination_wants_as_numbers() {
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        struct Args {
+            id: i64,
+            parent: Option<u64>,
+            reference: String,
+            context: Json,
+        }
+        let args: Args = deserialize(json!({
+            "id": "9007199254740993",
+            "parent": "9007199254740994",
+            "reference": "9007199254740995",
+            "context": { "reference": "9007199254740996" },
+        }))
+        .unwrap();
+        assert_eq!(
+            args,
+            Args {
+                id: 9_007_199_254_740_993,
+                parent: Some(9_007_199_254_740_994),
+                reference: "9007199254740995".into(),
+                context: json!({ "reference": "9007199254740996" }),
+            }
+        );
+        let error = deserialize::<Args>(json!({ "id": "abc", "parent": null, "reference": "", "context": null })).unwrap_err();
+        assert!(error.to_string().contains("\"abc\""), "{error}");
     }
 }

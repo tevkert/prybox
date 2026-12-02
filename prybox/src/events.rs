@@ -127,16 +127,7 @@ pub mod support {
         type Value = T;
         fn build(&self, data: Json, name: &'static str) -> BoxFuture<'static, laravel::Result<T>> {
             Box::pin(async move {
-                let data = fields(data);
-                let retry = crate::exact::with_large_integers(&data);
-                let restored = match T::__restore(data).await {
-                    Err(error) => match retry {
-                        Some(numbers) => T::__restore(numbers).await.map_err(|_| error),
-                        None => Err(error),
-                    },
-                    restored => restored,
-                };
-                restored.map_err(|error| {
+                crate::exact::restoring(fields(data), T::__restore).await.map_err(|error| {
                     laravel::Error::msg(format!(
                         "the fields don't fit `{name}`: {error:#}. Pass each field by name, and a model field as its key"
                     ))

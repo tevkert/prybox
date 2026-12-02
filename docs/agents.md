@@ -101,11 +101,12 @@ ssh prod 'cd /app && ./app pry --serve'          # read-only, as production star
 ← {"id":2,"v":1,"ok":true,"result":3,"logs":[],"mode":"read-only","durationMs":2}
 ```
 
-- **The first line** says the server is ready, with the app, its environment, and the mode. If an `--include` file fails, it's `{"ready": false, "error": ..}` and the server stops.
+- **The first line** says the server is ready, with the app, its environment, and the mode. If an `--include` file fails, or can't be read, it's `{"ready": false, "error": ..}` and the server stops with exit code 1.
 - **A request** takes `code`, and optionally `id`, `timeout` (seconds), `maxRows`, and `mode`.
 - **Other ops:** `{"op": "describe"}` is `prybox.describe()`. `{"op": "reset"}` starts a fresh session, without variables. `{"op": "ping"}` checks that the server is alive. `{"op": "quit"}`, or the end of stdin, stops it.
 - **Bad requests** get a `ProtocolError`: a line that isn't JSON, an unknown field or op, or an eval without `code`.
 - **The mode can only tighten.** A request's `mode` can make the session stricter for itself (`"read-only"`, `"dry-run"`), never looser. A server that started read-only, as production does, stays read-only whatever a client sends. Start it with `--write` to allow writes.
+- **Each mode keeps its own session.** A request in a stricter mode than the server's runs in a session for that mode, started on first use. Its variables carry over to the next request in the same mode, not to the server's own. So a promise a read-only request leaves pending can only resume in a later read-only request.
 - **One request at a time.** Each runs in its own transaction, as `-e` does, so nothing stays open on the database between requests.
 - **Audit:** every script is recorded with the origin `serve`.
 

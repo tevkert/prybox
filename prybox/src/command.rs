@@ -128,9 +128,14 @@ impl Parser for Pry {}
 #[laravel::console::command(long_running)]
 impl Pry {
     async fn handle(self, app: &Application, console: &mut Console) -> laravel::Result<u8> {
-        let json = self.args.json;
+        let (json, serve) = (self.args.json || self.args.describe, self.args.serve);
         match run(self.args, app, console).await {
-            // With --json, a failure before the script runs is still one object on stdout...
+            // A machine reader still gets one line on stdout for a failure before the script runs:
+            // the --serve ready line, or the --json envelope...
+            Err(error) if serve => {
+                console.line(serde_json::json!({ "ready": false, "v": crate::headless::ENVELOPE, "error": format!("{error:#}") }).to_string());
+                Ok(crate::headless::EXIT_ERROR)
+            }
             Err(error) if json => {
                 console.line(crate::headless::setup_failure(&format!("{error:#}")).to_string());
                 Ok(crate::headless::EXIT_ERROR)

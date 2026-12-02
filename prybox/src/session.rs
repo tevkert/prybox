@@ -71,9 +71,9 @@ pub(crate) struct State {
     pub functions: BTreeMap<String, FnEntry>,
     /// What scripts and `/fns` see of each function.
     pub function_info: Vec<FunctionInfo>,
-    /// The jobs scripts may dispatch: those `prybox::jobs!()` found, and `.with_job` ones.
+    /// The jobs scripts may dispatch: those `prybox::discover!()` found, and `.with_job` ones.
     pub jobs: Vec<crate::builder::JobEntry>,
-    /// The models `prybox::models!()` registered.
+    /// The models `prybox::discover!()` registered.
     #[cfg(feature = "database")]
     pub models: Vec<crate::models::ModelOps>,
     /// Open transactions, outermost first: the session's rollback transaction in read-only and
@@ -293,13 +293,14 @@ impl State {
         }
     }
 
-    /// In a dry run, open a transaction on connection `name` that the evaluation's end rolls back.
+    /// In a dry run or a read-only one, open a transaction on connection `name` that the
+    /// evaluation's end rolls back, hardened as the default connection's is.
     ///
     /// The transaction begins inside the innermost open one, so Laravel's queries on any covered
     /// connection join their own: each root transaction remembers the one it began in.
     #[cfg(feature = "database")]
     pub async fn cover(&self, name: &str) -> laravel::Result<()> {
-        if self.mode() != Mode::DryRun {
+        if !self.mode().rolls_back() {
             return Ok(());
         }
         let connection = laravel::db::connection(name)?;
@@ -310,6 +311,10 @@ impl State {
         let mut transactions = self.transactions.lock().await;
         let own = self.session_transactions.load(std::sync::atomic::Ordering::SeqCst);
         if transactions.len() > own {
+            // A read-only run still reads there: the guard refuses its writes either way...
+            if self.mode() == Mode::ReadOnly {
+                return Ok(());
+            }
             return Err(laravel::Error::msg(format!(
                 "the dry run can only roll back the `{name}` connection if the script uses it before db.transaction(); \
                  use db.connection(\"{name}\") first"
@@ -614,9 +619,9 @@ impl Session {
         Evaluation { result, duration, mode, abandoned_transactions }
     }
 
-    /// Open the transactions that read-only and dry-run evaluations roll back: on the default
-    /// connection, and in a dry run also on every connection the script may write to that the
-    /// session knows of: the models', the ones it used before, and the ones the script names.
+    /// Open the transactions that read-only and dry-run evaluations roll back, each hardened: on
+    /// the default connection, and also on every connection the script may use that the session
+    /// knows of: the models', the ones it used before, and the ones the script names.
     #[cfg(feature = "database")]
     async fn begin_session_transaction(&self, source: &str) -> Result<(), String> {
         let connection = laravel::db::default_connection().map_err(|error| format!("{error:#}"))?;
@@ -627,7 +632,7 @@ impl Session {
         self.state.transactions.lock().await.push(transaction);
         self.state.session_transactions.store(1, std::sync::atomic::Ordering::SeqCst);
 
-        if self.state.mode() == Mode::DryRun {
+        {
             let mut names: std::collections::BTreeSet<String> =
                 self.state.models.iter().filter_map(|model| model.connection.map(str::to_owned)).collect();
             names.extend(self.state.known_connections.lock().unwrap_or_else(PoisonError::into_inner).iter().cloned());

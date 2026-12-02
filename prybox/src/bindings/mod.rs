@@ -95,9 +95,13 @@ pub(crate) fn laravel_error(error: laravel::Error) -> HostError {
     if let Some(violation) = error.downcast_ref::<guard::DryRunViolation>() {
         return HostError::kind("DryRunError", violation.to_string());
     }
-    if let Some(violation) = error.downcast_ref::<guard::TransactionControl>() {
+    let refused = error
+        .downcast_ref::<guard::TransactionControl>()
+        .map(ToString::to_string)
+        .or_else(|| error.downcast_ref::<guard::MultipleStatements>().map(ToString::to_string));
+    if let Some(message) = refused {
         let kind = if guard::current() == Some(guard::Mode::DryRun) { "DryRunError" } else { "ReadOnlyError" };
-        return HostError::kind(kind, violation.to_string());
+        return HostError::kind(kind, message);
     }
     HostError::new(format!("{error:#}"))
 }

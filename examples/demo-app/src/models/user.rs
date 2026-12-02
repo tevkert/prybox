@@ -14,8 +14,9 @@ pub struct User {
     pub email: String,
     #[serde(skip)]
     pub password: PasswordHash,
+    /// Private, so `discover!()` leaves it out: the crate root can't reach it.
     #[serde(skip)]
-    pub remember_token: Option<RememberToken>,
+    remember_token: Option<RememberToken>,
     #[default]
     pub is_admin: bool,
     pub created_at: Timestamp,
@@ -28,6 +29,12 @@ impl User {
     /// Administrators: `User.admins()` in prybox.
     pub fn admins() -> Condition {
         User::is_admin.eq(true)
+    }
+
+    /// A scope only test builds of the library have, which `discover!()` leaves out.
+    #[cfg(test)]
+    pub fn testing_only() -> Condition {
+        User::is_admin.eq(false)
     }
 
     /// The name to show: `user.displayName()` in prybox.

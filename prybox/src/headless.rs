@@ -122,6 +122,11 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
         let included = session.eval(include).await;
         if let Err(error) = &included.result {
             let mut failed = included.clone();
+            // A timeout or a cancellation stays one, so it keeps its exit code...
+            if !matches!(error, crate::engine::EvalError::Thrown { .. }) {
+                evaluation = Some(failed);
+                break;
+            }
             failed.result = Err(crate::engine::EvalError::Thrown {
                 name: error.name().to_owned(),
                 message: format!("{} (in included file {name})", error.message()),

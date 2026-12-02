@@ -127,6 +127,20 @@ pub mod support {
         }
     }
 
+    impl<T> Arg<T> {
+        /// A `T`, only to name its type in code that never runs.
+        #[must_use]
+        pub fn value(&self) -> T {
+            unreachable!("prybox only reads this type")
+        }
+    }
+
+    /// A value of any type, only in code that never runs.
+    #[must_use]
+    pub fn unreachable_value<T>() -> T {
+        unreachable!("prybox only reads this type")
+    }
+
     impl<T> Default for Arg<T> {
         fn default() -> Self {
             Self::new()
@@ -185,6 +199,45 @@ pub mod support {
         fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str) -> BoxFuture<'static, laravel::Result<T>> {
             let value = argument(args, index, function, param);
             Box::pin(async move { value })
+        }
+    }
+
+    // A discovered method's parameter type only looks like one serde reads: an app type named
+    // `Value` needn't be `serde_json::Value`. So its argument goes through
+    // `(&&Arg::<T>::new()).inferred_argument(..)`, which uses serde when `T` has it and fails at run
+    // time otherwise, rather than break the app's build.
+
+    /// A discovered parameter serde reads.
+    pub trait InferredDeserialize {
+        type Value;
+        /// # Errors
+        /// Fails when the argument doesn't fit the parameter's type.
+        fn inferred_argument(&self, args: &[Json], index: usize, function: &str, param: &str) -> laravel::Result<Self::Value>;
+    }
+
+    impl<T: DeserializeOwned> InferredDeserialize for &Arg<T> {
+        type Value = T;
+        fn inferred_argument(&self, args: &[Json], index: usize, function: &str, param: &str) -> laravel::Result<T> {
+            argument(args, index, function, param)
+        }
+    }
+
+    /// A discovered parameter serde can't read.
+    pub trait InferredFallback {
+        type Value;
+        /// # Errors
+        /// Always: scripts can't pass the parameter's type.
+        fn inferred_argument(&self, args: &[Json], index: usize, function: &str, param: &str) -> laravel::Result<Self::Value>;
+    }
+
+    impl<T> InferredFallback for Arg<T> {
+        type Value = T;
+        fn inferred_argument(&self, _args: &[Json], index: usize, function: &str, param: &str) -> laravel::Result<T> {
+            Err(laravel::Error::msg(format!(
+                "{function}(): argument {} (`{param}`) is a `{}`, which doesn't implement serde's `Deserialize`, so a script can't pass one",
+                index + 1,
+                std::any::type_name::<T>()
+            )))
         }
     }
 
