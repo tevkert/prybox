@@ -1,65 +1,6 @@
 # prybox
 
-An interactive REPL and production scripting console for [Laravel for Rust](https://github.com/laravel/rust-framework). Think `artisan tinker`, built for a compiled single binary: it runs inside your app's binary, needs no Rust compiler on the server, and has guardrails for production.
-
-- **Scripts in JavaScript.** prybox embeds QuickJS through `rquickjs`. You get top-level `await`, and variables persist across REPL turns.
-- **A real line editor.** Built on `reedline`: bracketed paste, true multiline editing, Enter that knows when a statement is incomplete, syntax highlighting, tab completion of tables and columns, and Ctrl+R history search. It runs inline, so your terminal's scrollback and native text selection keep working.
-- **Your app's own code.** Models, jobs, services, events, and notifications are found at compile time, and scripts call them by name.
-- **Agent- and script-friendly.** `-e`, piped stdin, `--describe`, one versioned JSON envelope on stdout, exit codes that mean something, and `--serve` for many scripts in one session.
-- **Production guardrails.** `--read-only` (the default in production), `--dry-run`, `--timeout`, and an audit log.
-
-## Install
-
-```shell
-cargo install cargo-prybox      # once per machine: installs `cargo prybox` and `cargo pry`
-cargo prybox install            # in your app's directory
-cargo pry                       # open the console
-```
-
-`cargo prybox install` does all the setup, prints every line it adds, and changes nothing when run again:
-
-- It adds the `prybox` dependency, with the same database, redis, and s3 features as your `laravel-rust` dependency. Run it again after changing driver or adding Redis to bring prybox's features back in line.
-- It registers prybox's service provider where your app calls `Application::configure()` (usually `src/app.rs`).
-- It adds `prybox::discover!();` to `src/lib.rs` (or `src/main.rs` for an app without a library), which lets scripts use your models, jobs, services, events, notifications, and config sections.
-- It writes an agent skill, `.agents/skills/prybox/SKILL.md`, and points `AGENTS.md` at it. See [Agents](docs/agents.md#the-agent-skill).
-
-`--dry-run` previews the changes, `--command-name tinker` names the command, and `--path` or `--git` points at a prybox checkout.
-
-To install by hand instead, make the same three edits:
-
-1. Add the dependency, with your app's database driver:
-
-   ```toml
-   # Cargo.toml
-   prybox = { version = "0.1", features = ["database-sqlite"] }   # match your laravel-rust driver
-   ```
-
-   Cargo features follow `laravel-rust`'s: `database-sqlite`, `database-mysql`, `database-postgres`, `redis`, `s3`.
-
-2. Add the provider in `src/app.rs`:
-
-   ```rust
-   .with_providers(|providers| { providers.add(prybox::Prybox::provider()); })
-   ```
-
-   To configure prybox, add `Prybox::configure()....build()` instead. See [Configuration](docs/production.md#configuration).
-
-3. Add one line to `src/lib.rs`:
-
-   ```rust
-   prybox::discover!();
-   ```
-
-### Compatibility
-
-prybox 0.1.0 depends on `laravel-rust >=0.1.4, <0.1.5`, and is tested with laravel-rust 0.1.4. It uses a few laravel-rust internals, listed in [the audit](docs/laravel-rust-0.1.4-audit.md), so each prybox release widens the range only after testing the next laravel-rust release.
-
-## Quickstart
-
-```shell
-cargo pry                # development: builds if the code changed, then opens the console
-./app pry                # production: the same binary you deploy
-```
+prybox is an interactive REPL and production scripting console for [Laravel for Rust](https://github.com/laravel/rust-framework). It fills the role `php artisan tinker` plays for PHP Laravel: you run JavaScript on an embedded QuickJS engine inside your application's compiled binary, with no Rust compiler on the server. Use it at a terminal to inspect data and run app code, or run it headless from scripts and coding agents.
 
 ```text
 $ cargo pry
@@ -81,115 +22,217 @@ read-only > await db.books.where("id", 1).delete()
 ReadOnlyError: deleting from `books` is not allowed in read-only mode
 ```
 
-The prompt is `> `, with the mode in front when it isn't normal. In production, the banner also warns: `This is production.` Type `/help` for the commands and the names your app offers. See [The REPL](docs/scripting.md#the-repl-keys-and-commands) for keys and slash commands.
+## Installation
 
-One-liners:
-
-```shell
-cargo pry -e 'await db.users.count()'
-cargo pry -e 'await User.where("email", "ann@example.com").first()' --json --read-only
-cargo pry scripts/backfill.js --dry-run          # see what it would change, then roll it back
-```
-
-**Each run is its own process.** prybox boots your app in a process of its own, for the REPL and the CLI alike, against the app's real database, cache, and queue. It isn't attached to a running server, so a singleton's state starts fresh.
-
-`cargo pry` passes everything after it to the console, and starts in a fraction of a second. `cargo run -- pry` works too, but recent Cargo versions write a fresh copy of the binary on every build. On macOS (and wherever an on-access scanner runs) each fresh copy is scanned before it starts, which adds about two seconds to every run. `cargo pry` runs a stable link to the binary that changes only when the build does, so the scan happens once per real rebuild.
-
-## A short tour
-
-**Models** are globals that go through your model's own code: hooks and events run, passwords are hashed, and secret fields never show.
-
-```js
-const ann = await User.create({ name: "Ann", email: "ann@example.com", password: "s3cret" })
-await User.where("email", "ann@example.com").with("books").first()
-await User.whereHas("books", q => q.long()).pluck("name")      // relations, and the model's scopes
-await User.factory().admin().count(3).create()                   // factories, with their states
-await ann.update({ password: "n3w" })
-```
-
-**Raw tables** live on `db`, without the model: `db.books`, `db.users`, or `db.table("books")`. Other connections work the same way, as in `db.connection("reporting").events`.
-
-```js
-await db.books.join("users", "users.id", "books.user_id").groupBy("users.name")
-  .select("users.name", db.count().as("books")).get()
-await db.query("select status, count(*) as n from orders group by status")
-await db.transaction(async () => { ... })                        // throw to roll back
-```
-
-**Your app's own code.** `prybox::discover!()` finds your container services, jobs, events, and notifications, and `#[prybox::expose]` marks any function:
-
-```js
-await Catalog.search("dune", 5)                                  // a #[singleton]'s method
-await reparseBook(42)                                            // #[prybox::expose] pub async fn reparse_book
-await queue.dispatch("ReindexBook", { book_id: 42 })
-await app.get("/api/orders", { as: ann })                        // your routes, in-process
-```
-
-**Agents** start with `--describe`, which prints everything scripts can reach as JSON, then run scripts with `--json`:
+Install the Cargo helper once per machine, then run the installer in your Laravel for Rust application:
 
 ```shell
-./app pry --describe
-./app pry -e 'await Order.where("status", "failed").count()' --json --read-only --timeout 10
-{"v":1,"ok":true,"result":3,"logs":[],"mode":"read-only","durationMs":2}
+cargo install cargo-prybox
+cargo prybox install
+cargo pry
 ```
 
-## Modes
+`cargo prybox install` is idempotent and prints every line it adds:
 
-| | normal | `--dry-run` | `--read-only` |
+- Adds `prybox` to `Cargo.toml` with the same `database-*`, `redis`, and `s3` features as your `laravel-rust` dependency. Run it again after changing database drivers or adding Redis to keep features in sync.
+- Registers `prybox::Prybox::provider()` where your app calls `Application::configure()` (usually `src/app.rs`).
+- Adds `prybox::discover!();` to `src/lib.rs` (or `src/main.rs` if your app has no library) so scripts can use your models, services, jobs, events, notifications, and config sections.
+- Writes an agent skill to `.agents/skills/prybox/SKILL.md` and notes it in `AGENTS.md` if that file exists.
+
+Pass `--dry-run` to preview the installer's edits, `--command-name tinker` to rename the console command, or `--path` / `--git` to depend on a checkout instead of crates.io.
+
+### Manual installation
+
+If you prefer to wire prybox up yourself, make the same three changes:
+
+1. Add `prybox` to `Cargo.toml` with the feature matching your `laravel-rust` database driver (`database-sqlite`, `database-postgres`, or `database-mysql`, plus optional `redis` and `s3`):
+
+   ```toml
+   [dependencies]
+   prybox = { version = "0.1", features = ["database-sqlite"] }
+   ```
+
+2. Register the service provider in `src/app.rs` (or use `Prybox::configure()....build()` to customize it; see [Configuration](docs/production.md#configuration)):
+
+   ```rust
+   Application::configure()
+       .with_providers(|providers| {
+           providers.add(prybox::Prybox::provider());
+       })
+   ```
+
+3. Add `prybox::discover!();` to `src/lib.rs` (or `src/main.rs` for binary-only apps):
+
+   ```rust
+   prybox::discover!();
+   ```
+
+## Using prybox
+
+### The REPL
+
+Open an interactive session to inspect records, test queries, or call application code directly against your configured database, cache, and queue:
+
+```shell
+cargo pry                      # development: rebuilds if needed, then opens the console
+cargo pry -i helpers.js        # preload helpers before the first prompt
+./app pry                      # production: built into your deployed binary
+```
+
+Scripts use top-level `await`, and variables persist across turns. The line editor supports multiline statements, syntax highlighting, `Ctrl+R` history search, and tab completion for globals, tables, columns, jobs, and commands. Type `/help` for slash commands (`/tables`, `/schema`, `/models`, `/fns`, `/ro`, `/dry`, `/write`, `/vars`, `/wtf`) and the names your app exposes. See [The REPL](docs/scripting.md#the-repl-keys-and-commands) for the full list.
+
+Each run boots your app in its own process rather than attaching to a running server, so singleton state starts fresh. In development, `cargo pry` keeps a stable link to the compiled binary and only updates it after a real rebuild, avoiding the per-run executable scan delay `cargo run -- pry` triggers on macOS and similar platforms.
+
+### Running scripts
+
+Run one-off expressions, JavaScript files, or piped stdin without opening an interactive prompt:
+
+```shell
+cargo pry -e 'await db.books.count()'
+cargo pry scripts/backfill.js --dry-run
+echo 'await db.query("select title, pages from books order by pages desc")' | cargo pry --read-only
+```
+
+The value of the last expression is printed to stdout. Pass `--timeout <seconds>` to cancel scripts that run too long, and `-i <file>` (repeatable) to load helper files first.
+
+### Safety modes
+
+Use `--read-only` (or `--ro`) when inspecting live data and `--dry-run` when rehearsing a write before running it for real:
+
+| Action | normal | `--dry-run` | `--read-only` |
 | --- | --- | --- | --- |
-| Database reads | ✓ | ✓ | ✓ |
-| Database writes | ✓ | run, then **rolled back** | **refused** |
-| `http` requests, `notify`, and mail, notifications, and HTTP from app code | ✓ | **recorded**, not sent | `http` writes and `notify` refused |
-| Cache and storage writes, events, `artisan`, your functions not marked `read_only` | ✓ | refused | refused |
+| Database reads | Allowed | Allowed | Allowed |
+| Database writes | Allowed | Run, then rolled back | Refused |
+| Mail, notifications, SMS, broadcasts, HTTP requests | Allowed | Recorded, not sent | `http` writes and `notify` refused |
+| Cache/storage writes, `events.dispatch`, `artisan`, non-`read_only` functions | Allowed | Refused | Refused |
 
-In production, prybox starts read-only; pass `--write` to allow writes. The modes guard against mistakes, not against a script written to get around them, and read-only is about the database: code prybox lets run, such as a `GET` route handler, could still send mail or call an HTTP API. For a guarantee the database enforces, run prybox as [a read-only database user](docs/production.md#a-read-only-database-user), which takes only an environment variable. See [Production](docs/production.md) for exactly what each mode guarantees.
+In a dry run, database writes execute inside a transaction that always rolls back, and outgoing mail, notifications, SMS, broadcasts, and HTTP requests are captured and reported instead of sent:
+
+```shell
+$ cargo pry -e 'await (await Book.where("title", "Dune").first()).delete(); await Book.count()' --dry-run --json
+{"v":1,"ok":true,"result":2,"logs":[],"mode":"dry-run","durationMs":9,"effects":{"mail":["laravel::mail::message::Message sent via `log` to [sam@example.com]: \"Dune was removed\""]}}
+```
+
+When `APP_ENV=production`, prybox starts in `--read-only` mode by default; pass `--write` (or run `/write` in the REPL) to allow writes.
+
+These modes guard against mistakes, not against a script written to get around them: app code prybox allows to run (such as a `GET` route handler or a `read_only` function) can still call outside services, and anyone who can run the command can pass `--write`. For a guarantee the database enforces itself, run prybox as [a read-only database user](docs/production.md#a-read-only-database-user):
+
+```shell
+DATABASE_URL='postgres://app_readonly:secret@db.internal/app' ./app pry
+```
+
+### Coding agents
+
+Coding agents can discover what your application exposes and run headless scripts with structured output and predictable exit codes.
+
+Start with `--describe` to dump the app's models, tables, functions, jobs, events, notifications, routes, and config sections as JSON, then run queries with `--json`:
+
+```shell
+$ cargo pry --describe
+$ cargo pry -e 'await Book.where("pages", ">", 300).count()' --json --read-only --timeout 10
+{"v":1,"ok":true,"result":2,"logs":[],"mode":"read-only","durationMs":2}
+```
+
+With `--json`, stdout always contains one JSON object (`ok: true` with `result`, or `ok: false` with `error`), lists are capped at 200 items by default to keep output bounded (`--max-rows`), and exit codes distinguish normal failures (`1`), bad flags (`2`), mode refusals (`3`), and timeouts (`124`).
+
+When an agent or tool runs several scripts in a row, `--serve` keeps a single session open over newline-delimited JSON so the app boots once and variables carry over:
+
+```text
+← {"ready":true,"v":1,"prybox":"0.1.0","app":"prybox demo","environment":"local","mode":"read-only"}
+→ {"id":1,"code":"const sam = await User.where(\"email\", \"sam@example.com\").first()"}
+← {"id":1,"v":1,"ok":true,"result":null,"logs":[],"mode":"read-only","durationMs":2}
+→ {"id":2,"code":"await Book.where(\"user_id\", sam.id).count()","timeout":10}
+← {"id":2,"v":1,"ok":true,"result":2,"logs":[],"mode":"read-only","durationMs":0}
+```
+
+`cargo prybox install` writes an agent skill at `.agents/skills/prybox/SKILL.md` that teaches coding agents to start with `--describe` and query with `--json --read-only`. See [The agent skill](docs/agents.md#the-agent-skill).
+
+## Making your code available
+
+Because a compiled Rust binary cannot resolve arbitrary functions by name at runtime, `prybox::discover!()` registers your models, container services, jobs, events, notifications, and config sections at compile time, and `#[prybox::expose]` adds any other functions or `impl` blocks you want scripts to call.
+
+### Models and raw tables
+
+Every `#[model]` reachable from your crate root becomes a global named after it (`User`, `Book`). Model queries and writes run your hooks and events, hash passwords, and omit secret fields, with relations, scopes, factories, and model methods included:
+
+```js
+await User.where("email", "sam@example.com").with("books").first()
+await Book.long().newest().pluck("title")                    // ["Ulysses"]
+await User.whereHas("books", q => q.long()).pluck("name")    // ["Mia"]
+await User.factory().admin().count(2).create()
+const mia = await User.byEmail("mia@example.com")
+await mia.displayName()                                      // "Mia (admin)"
+```
+
+Raw table queries live on `db` (`db.books`, `db.table("books")`, `db.query(...)`) when you need joins, aggregates, or queries that bypass models.
+
+### Container services
+
+`prybox::discover!()` finds `#[singleton]` and `#[bind]` services and exposes each compatible `pub fn(&self, ...)` method under a global named after the service:
+
+```rust
+#[singleton]
+pub struct Catalog { /* ... */ }
+
+impl Catalog {
+    pub async fn search(&self, term: String, limit: Option<u64>) -> laravel::Result<Vec<String>> {
+        // ...
+    }
+
+    #[prybox::expose(read_only)]
+    pub fn searches(&self) -> u64 {
+        // ...
+    }
+}
+```
+
+```js
+await Catalog.search("u", 5)    // ["Dune", "Ulysses"]
+await Catalog.searches()        // 1
+```
+
+Discovered methods count as writes unless marked `#[prybox::expose(read_only)]`. Put `#[prybox::expose]` on an `impl` block to control exactly which methods a service exposes.
+
+### Functions with `#[prybox::expose]`
+
+Annotate any standalone function to expose it in camelCase. Parameters that take one of your models accept either a primary key or a model record:
+
+```rust
+#[prybox::expose(read_only)]
+pub async fn book_summary(id: i64, with_author: Option<bool>) -> laravel::Result<BookSummary> {
+    // ...
+}
+
+#[prybox::expose(read_only)]
+pub fn title_of(book: Book) -> String {
+    book.title
+}
+```
+
+```js
+await bookSummary(1, true)             // { title: "Dune", pages: 412, author: "Sam" }
+await titleOf(1)                       // "Dune"
+await titleOf(await Book.find(1))      // "Dune"
+```
+
+For closures or code you cannot annotate, register functions with `.with_fn` or `.with_read_fn` on `Prybox::configure()`. See [Your code in scripts](docs/your-code.md) for jobs, events, notifications, and config sections.
 
 ## Documentation
 
-- [Scripting API](docs/scripting.md): models, raw tables, queries, paging, connections, transactions, the framework's services, requests to your routes, and the REPL.
-- [Your code in scripts](docs/your-code.md): `prybox::discover!()`, `#[prybox::expose]`, models as arguments, and `.with_fn`.
-- [Production](docs/production.md): modes and what they guarantee, timeouts, the audit log, and configuration.
+- [Scripting API](docs/scripting.md): models, raw tables, queries, pagination, transactions, framework services, in-process requests, and REPL commands.
+- [Your code in scripts](docs/your-code.md): `prybox::discover!()`, `#[prybox::expose]`, model arguments, jobs, events, notifications, and `.with_fn`.
+- [Production](docs/production.md): safety modes, read-only database users, dry-run effects, timeouts, audit logging, and configuration.
 - [Agents and scripts](docs/agents.md): `-e`, `--json`, exit codes, `--describe`, `--serve`, and the agent skill.
-- [Differences and limitations](docs/differences.md): from tinker, from Eloquent, and what prybox can't do.
-- [laravel-rust API audit](docs/laravel-rust-0.1.4-audit.md): the `laravel-rust` APIs prybox is built on.
+- [Differences and limitations](docs/differences.md): how prybox differs from `artisan tinker` and Eloquent, and known limitations.
+- [laravel-rust 0.1.4 API audit](docs/laravel-rust-0.1.4-audit.md): the `laravel-rust` APIs prybox builds on.
 
-## Development
+## Requirements and supported databases
 
-```shell
-cargo test --workspace        # unit tests plus the integration suite in examples/demo-app (SQLite)
-cd examples/demo-app && cargo run -- migrate && cargo run -- pry
-```
-
-[CI](.github/workflows/ci.yml) runs the tests on Linux, macOS, and Windows, checks the feature combinations, and runs the integration suite against PostgreSQL, MySQL, and MariaDB.
-
-To run the integration suite against one of those databases locally, start it, and point the demo's default connection at it:
-
-```shell
-docker run -d --rm --name prybox-pg -e POSTGRES_PASSWORD=prybox -e POSTGRES_DB=prybox -p 55432:5432 postgres:16-alpine
-DB_CONNECTION=pgsql DATABASE_URL=postgres://postgres:prybox@127.0.0.1:55432/prybox \
-  cargo test -p demo-app --features postgres --test prybox
-
-docker run -d --rm --name prybox-mysql -e MYSQL_ROOT_PASSWORD=prybox -e MYSQL_DATABASE=prybox -p 53306:3306 mysql:8.4
-DB_CONNECTION=mysql DATABASE_URL=mysql://root:prybox@127.0.0.1:53306/prybox \
-  cargo test -p demo-app --features mysql --test prybox
-
-docker run -d --rm --name prybox-mariadb -e MARIADB_ROOT_PASSWORD=prybox -e MARIADB_DATABASE=prybox -p 53307:3306 mariadb:11
-DB_CONNECTION=mariadb DATABASE_URL=mariadb://root:prybox@127.0.0.1:53307/prybox \
-  cargo test -p demo-app --features mysql --test prybox
-```
-
-The code is layered so each part can be reused on its own:
-
-```text
-engine/   QuickJS runtime, top-level await, timeouts, a JSON bridge to a Host. Knows nothing of Laravel.
-session   The Host: bindings, schema introspection, modes, transactions, audit. One per REPL/script.
-repl/     reedline frontend (editor thread, validator, highlighter, completer, slash commands)
-headless  -e / file / stdin runner with --json
-serve     --serve: one session, many scripts, as JSON lines
-```
-
-The frontends only talk to `prybox::Session`, so a `ratatui` `--tui` frontend can reuse the engine and session unchanged.
+- **Rust:** 1.99 or later
+- **Framework:** `laravel-rust` 0.1 (tested with 0.1.0 through 0.1.4)
+- **Databases:** SQLite (`database-sqlite`), PostgreSQL (`database-postgres`), MySQL and MariaDB (`database-mysql`)
+- **Optional features:** `redis`, `s3`
 
 ## License
 
-MIT
+prybox is open-sourced software licensed under the [MIT license](LICENSE).
