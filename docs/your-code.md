@@ -134,9 +134,10 @@ await Catalog.search("dune", 5)      // also fns.Catalog.search(..); /fns lists 
   - generic methods;
   - `pub(crate)` methods;
   - methods with a parameter serde can't obviously read. Obvious ones are primitives, `String`, JSON, `Option`/`Vec`/maps of those, your own types that derive `Deserialize`, and your models;
-  - methods, scopes, and states under a `#[cfg(..)]` of their own, or in an `impl` with other `cfg`s than its type.
+  - methods, scopes, and states under a `#[cfg(..)]` of their own, or in an `impl` with other `cfg`s than its type;
+  - `unsafe fn` methods.
 
-  A parameter type is judged by its name, so one of your own named like a serde type (a `Value` that isn't `serde_json::Value`) still builds; calling the method then fails with an error saying scripts can't pass that type.
+  A parameter type is judged by its name, so one of your own named like a serde type (a `Value` that isn't `serde_json::Value`) still builds; calling the method then fails with an error saying scripts can't pass that type. Likewise an `async` method whose future isn't `Send` (it holds an `Rc` across an `.await`, say) builds, and fails when called.
 
   Marking such a method `#[prybox::expose]` makes it a compile error that explains what to change.
 - **Results and errors are checked when the method runs.** A result that isn't `Serialize`, or an error that only implements `Display`, is reported at runtime rather than failing the build.

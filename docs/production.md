@@ -77,11 +77,11 @@ Read-only mode has four layers:
 
 In read-only and dry-run sessions, a statement that would end the session's transaction (`BEGIN`, `START`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, `END`, `ABORT`, `XA`, `PREPARE TRANSACTION`) is refused. Use `db.transaction(..)` instead.
 
-On MySQL and MariaDB, a dry run also refuses the statements that can commit the transaction: DDL and the others those databases commit before running (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `RENAME`, `LOCK`, `GRANT`, `CHECK`, ...), and those that run other SQL (`CALL`, `PREPARE`, `EXECUTE`), since a stored procedure may `COMMIT`.
+On MySQL and MariaDB, a dry run runs only data reads and writes: `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `REPLACE`, `WITH`, `VALUES`, `TABLE`, `EXPLAIN`, `SHOW`, and `DESCRIBE`. Those databases commit the transaction before DDL and many other statements, keep settings (`SET`, even `SET autocommit = 1`, which commits) and `USE` outside it, and run stored procedures (`CALL`) that may `COMMIT`, so anything else is refused.
 
-A dry run also refuses statements whose effect outlives a rollback: SQLite's `PRAGMA` settings, `ATTACH`, `DETACH`, and `VACUUM`; PostgreSQL's `COPY`; MySQL's `INTO OUTFILE`; and every MySQL `SET`, since its settings aren't transactional (`SET autocommit = 1` even commits). Read-only mode counts a `PRAGMA` as a read only when it reports: `PRAGMA name` without an argument, or one of the schema and check pragmas such as `table_info(..)`.
+A dry run also refuses statements whose effect outlives a rollback: SQLite's `PRAGMA` settings, `ATTACH`, `DETACH`, and `VACUUM`; PostgreSQL's `COPY`; and MySQL's `INTO OUTFILE`. Read-only mode counts a `PRAGMA` as a read only when it reports: `PRAGMA name` without an argument, or one of the schema and check pragmas such as `table_info(..)`.
 
-**SQL the guard reads.** The guard reads one statement at a time, so in both modes it refuses SQL holding more than one (`select 1; commit`). It also refuses SQL that databases read differently, because a check that read it one way while the database read it another could miss a `COMMIT` or a write: PostgreSQL ends a `--` comment at a carriage return, MySQL runs the code inside `/*! .. */`, and a backslash escapes a quote in MySQL but not in SQLite. So in read-only and dry-run sessions, raw SQL can't hold comments, backslashes, `#`, dollar-quoted strings (a `$` other than a `$1` parameter), PostgreSQL backticks, or SQLite parameters followed by parentheses. Pass values as bindings (`db.query(sql, [value])`) rather than writing them into the SQL. What Laravel's query builder and prybox send never uses these, so only hand-written SQL is affected.
+**SQL the guard reads.** The guard reads one statement at a time, so in both modes it refuses SQL holding more than one (`select 1; commit`). It also refuses SQL that databases read differently, because a check that read it one way while the database read it another could miss a `COMMIT` or a write: PostgreSQL ends a `--` comment at a carriage return, MySQL runs the code inside `/*! .. */`, and a backslash escapes a quote in MySQL but not in SQLite. So in read-only and dry-run sessions, raw SQL can't hold comments, `#`, dollar-quoted strings (a `$` other than a `$1` parameter), PostgreSQL backticks, SQLite parameters followed by parentheses, characters outside ASCII outside quotes, or, on PostgreSQL and MySQL, a backslash right before a closing quote (SQLite never escapes with a backslash, so there it's always fine). Pass values as bindings (`db.query(sql, [value])`) rather than writing them into the SQL. What Laravel's query builder and prybox send reads alike, so only hand-written SQL is affected.
 
 **Every statement runs in a session transaction.** In both modes, a statement on a connection the session holds no transaction on is refused, even a read, since a function it calls may write (`setval(..)`). That happens when app code uses a connection the session hasn't met, or a script names one first inside `db.transaction(..)`. The session remembers the connection and covers it from the next evaluation; `db.connection(name)` before any `db.transaction(..)` covers it at once.
 
@@ -89,7 +89,7 @@ A dry run also refuses statements whose effect outlives a rollback: SQLite's `PR
 
 ## Timeouts reach the server
 
-`--timeout <seconds>` cancels a script that runs too long, with exit code 124. `.default_timeout(..)` sets one for every session.
+`--timeout <seconds>` cancels a script that runs too long, with exit code 124; `--timeout 0` turns it off. `.default_timeout(..)` sets one for every session.
 
 In read-only and dry-run sessions, the timeout also becomes the database's own statement limit:
 

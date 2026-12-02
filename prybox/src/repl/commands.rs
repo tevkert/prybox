@@ -1,7 +1,6 @@
 //! The REPL's slash commands, such as `/tables` and `/ro`.
 
 use std::io::Write as _;
-use std::time::Duration;
 
 use crate::output::palette;
 use serde_json::{Value as Json, json};
@@ -245,8 +244,8 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
                 session.set_timeout(None);
                 println!("Evaluations have no timeout.");
             }
-            seconds => match seconds.trim_end_matches('s').parse::<f64>().map(|seconds| (seconds, Duration::try_from_secs_f64(seconds))) {
-                Ok((seconds, Ok(timeout))) if seconds > 0.0 => {
+            seconds => match seconds.trim_end_matches('s').parse::<f64>().map(|seconds| (seconds, crate::engine::timeout_from_seconds(seconds))) {
+                Ok((seconds, Ok(Some(timeout)))) => {
                     session.set_timeout(Some(timeout));
                     println!("Evaluations time out after {seconds}s.");
                 }

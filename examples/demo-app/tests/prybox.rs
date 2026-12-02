@@ -875,7 +875,7 @@ async fn services_macro_finds_container_services(app: Application) {
     seed(&app).await;
     assert_eq!(
         eval(&app, "Object.keys(Catalog)").await,
-        json!(["check", "loanCount", "options", "rank", "sameAuthor", "search", "searches", "tally"]),
+        json!(["check", "loanCount", "localCount", "options", "rank", "sameAuthor", "search", "searches", "tally"]),
         "pub &self methods scripts can call; not &mut self, pub(crate), skip, or parameters serde can't read \
          (`rank` takes the catalog's own `Value`, which only looks like one; `raw` is unsafe)"
     );
@@ -1712,6 +1712,12 @@ async fn databases_enforce_the_session_modes(app: Application) {
     let (code, report) = pry_json(&app, hidden, &["--read-only"]).await;
     assert_eq!(code, 3, "{report}");
     assert!(report["error"]["message"].as_str().unwrap().contains("later runs open one from the start"), "{report}");
+    // Laravel's own `like .. escape '\'` on SQLite reads alike everywhere SQLite is concerned...
+    let (code, report) = pry_json(&app, r#"Array.isArray(await db.connection("reporting").tables())"#, &["--read-only"]).await;
+    assert_eq!((code, report["result"].clone()), (0, json!(true)), "{report}");
+    // ...while a SQLite parameter that swallows a quote doesn't.
+    let (code, report) = pry_json(&app, r#"await db.connection("reporting").query("select $1::(');commit;--')")"#, &["--read-only"]).await;
+    assert_eq!(code, 3, "{report}");
     // ...and SQL that databases read differently, such as with a comment, is refused too.
     let (code, report) = pry_json(&app, r#"await db.scalar("select 1 -- note")"#, &["--read-only"]).await;
     assert_eq!(code, 3, "{report}");
@@ -1775,7 +1781,7 @@ async fn sessions_keep_their_transactions(app: Application) {
     let (code, report) = pry_json(&app, r#"await db.execute("create table dry_run_probe (x integer)")"#, &["--dry-run"]).await;
     if matches!(driver.as_str().unwrap(), "MySQL" | "MariaDB") {
         assert_eq!(code, 3, "{report}");
-        assert!(report["error"]["message"].as_str().unwrap().contains("it can commit the transaction"), "{report}");
+        assert!(report["error"]["message"].as_str().unwrap().contains("only data reads and writes"), "{report}");
         // Their settings outlive the rollback, and `autocommit` can commit...
         let (code, report) = pry_json(&app, r#"await db.execute("SET autocommit = 0")"#, &["--dry-run"]).await;
         assert_eq!(code, 3, "{report}");
@@ -1981,6 +1987,7 @@ fn serve_refuses_timeouts_it_cant_wait_and_keeps_include_logs_out() {
     let input = [
         r#"{"id": 1, "code": "1", "timeout": 1e308}"#,
         r#"{"id": 2, "code": "2", "mode": "read-only"}"#,
+        r#"{"id": 3, "code": "3", "timeout": 1e19}"#,
     ]
     .join("\n");
     let (lines, code) = run_binary("serve-timeouts", &["pry", "--serve", "--write", "-i", include.to_str().unwrap()], &input, &[]);
@@ -1988,6 +1995,9 @@ fn serve_refuses_timeouts_it_cant_wait_and_keeps_include_logs_out() {
     assert_eq!(code, 0);
     assert_eq!(lines[1]["error"]["name"], json!("ProtocolError"), "{lines:#?}");
     assert_eq!((lines[2]["result"].clone(), lines[2]["logs"].clone()), (json!(2), json!([])), "{lines:#?}");
+    assert_eq!(lines[3]["error"]["name"], json!("ProtocolError"), "a timeout past what the clock holds: {lines:#?}");
+    let (lines, code) = run_binary("timeout-nan", &["pry", "--json", "--timeout", "NaN", "-e", "1"], "", &[]);
+    assert_eq!((code, lines[0]["phase"].clone()), (1, json!("setup")), "{lines:#?}");
 }
 
 #[test]
@@ -2060,6 +2070,10 @@ async fn discover_leaves_out_what_the_build_cant_reach(app: Application) {
     let (code, report) = pry_json(&app, "await Catalog.rank(1, 1)", &[]).await;
     assert_eq!(code, 1, "{report}");
     assert!(report["error"]["message"].as_str().unwrap().contains("doesn't implement serde's `Deserialize`"), "{report}");
+    // ...and so does an async method whose future isn't `Send`.
+    let (code, report) = pry_json(&app, "await Catalog.localCount()", &[]).await;
+    assert_eq!(code, 1, "{report}");
+    assert!(report["error"]["message"].as_str().unwrap().contains("isn't `Send`"), "{report}");
 }
 
 #[laravel::test(app = app::testing::create)]

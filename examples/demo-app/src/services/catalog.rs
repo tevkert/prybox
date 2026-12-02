@@ -37,6 +37,14 @@ impl Catalog {
         u64::try_from(book.id).unwrap_or_default() + *value.0
     }
 
+    /// Holds a value that isn't `Send` across an await, so its future isn't `Send` either: scripts
+    /// see `Catalog.localCount`, and calling it says why it can't run.
+    pub async fn local_count(&self) -> u64 {
+        let count = std::rc::Rc::new(1);
+        std::future::ready(()).await;
+        *count
+    }
+
     /// Unsafe, so `discover!()` leaves it out: a script can't uphold what it requires.
     ///
     /// # Safety

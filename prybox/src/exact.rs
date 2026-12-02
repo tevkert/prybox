@@ -140,8 +140,8 @@ pub(crate) fn deserialize<T: serde::de::DeserializeOwned>(value: Json) -> Result
 
 /// `value` with large-integer strings made numbers where `path` leads: the rejected string `text`
 /// itself, or, where the path stops at an object or array (an enum variant, a flattened or tagged
-/// struct), the strings under it equal to `text`, or all of them when the error named no string
-/// (an untagged enum). `None` when nothing changed.
+/// struct), the strings under it equal to `text`; or all of them under where it stops when the
+/// error named no string (an untagged enum). `None` when nothing changed.
 fn at_path(value: &Json, path: &serde_path_to_error::Path, text: Option<&str>) -> Option<Json> {
     use serde_path_to_error::Segment;
     let mut copy = value.clone();
@@ -163,7 +163,6 @@ fn at_path(value: &Json, path: &serde_path_to_error::Path, text: Option<&str>) -
     }
     let changed = match (&*target, text) {
         (Json::String(string), Some(text)) => string == text && restore(target, &|_| true),
-        (Json::String(_), None) => false,
         (_, Some(text)) => restore(target, &|string| string == text),
         (_, None) => restore(target, &|_| true),
     };
@@ -266,6 +265,12 @@ mod exact_integer_tests {
             Id { id: i64 },
         }
         #[derive(serde::Deserialize, Debug, PartialEq)]
+        #[serde(untagged)]
+        enum Key {
+            Id(i64),
+            Pair(i64, i64),
+        }
+        #[derive(serde::Deserialize, Debug, PartialEq)]
         enum External {
             Book { id: i64 },
         }
@@ -274,6 +279,8 @@ mod exact_integer_tests {
         assert_eq!(flattened.inner.id, 9_007_199_254_740_993);
         assert_eq!(deserialize::<Tagged>(json!({ "kind": "Book", "id": id })).unwrap(), Tagged::Book { id: 9_007_199_254_740_993 });
         assert_eq!(deserialize::<Untagged>(json!({ "id": id })).unwrap(), Untagged::Id { id: 9_007_199_254_740_993 });
+        assert_eq!(deserialize::<Key>(json!(id)).unwrap(), Key::Id(9_007_199_254_740_993));
+        assert_eq!(deserialize::<Key>(json!([id, 1])).unwrap(), Key::Pair(9_007_199_254_740_993, 1));
         // An enum's variant keeps a string beside it with the same digits a string...
         let (external, note): (External, String) = deserialize(json!([{ "Book": { "id": id } }, id])).unwrap();
         assert_eq!((external, note.as_str()), (External::Book { id: 9_007_199_254_740_993 }, id));

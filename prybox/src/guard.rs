@@ -113,6 +113,8 @@ struct Scope {
     covered: Covered,
     /// The connections the session has met, which later evaluations cover from the start.
     known: Covered,
+    /// The connections that failed to open, which later evaluations try again once needed.
+    unavailable: Covered,
 }
 
 tokio::task_local! {
@@ -122,8 +124,8 @@ tokio::task_local! {
 
 /// Run `future` with `mode` visible to the database guard, which lets read-only and dry-run
 /// statements run only on `covered` connections, and adds any other it meets to `known`.
-pub(crate) async fn scope<F: Future>(mode: Mode, covered: Covered, known: Covered, future: F) -> F::Output {
-    SCOPE.scope(Scope { mode, covered, known }, future).await
+pub(crate) async fn scope<F: Future>(mode: Mode, covered: Covered, known: Covered, unavailable: Covered, future: F) -> F::Output {
+    SCOPE.scope(Scope { mode, covered, known, unavailable }, future).await
 }
 
 /// The mode of the prybox evaluation running on this task.
@@ -245,7 +247,7 @@ fn is_several_statements(tokens: &[String]) -> bool {
 fn tokens(sql: &str, family: Family) -> Result<Vec<String>, &'static str> {
     let chars: Vec<char> = sql.chars().collect();
     let at = |index: usize| chars.get(index).copied();
-    let identifier = |c: char| c.is_alphanumeric() || c == '_' || c >= '\u{80}';
+    let identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut tokens = Vec::new();
     let mut word = String::new();
     let flush = |word: &mut String, tokens: &mut Vec<String>| {
@@ -261,18 +263,27 @@ fn tokens(sql: &str, family: Family) -> Result<Vec<String>, &'static str> {
         match c {
             '\\' => return Err("a backslash"),
             '\0' => return Err("a NUL character"),
+            // SQLite reads U+FEFF as a space, the others as part of a name...
+            c if !c.is_ascii() => return Err("a character outside ASCII outside quotes"),
             '-' if at(i) == Some('-') => return Err("a comment"),
             '/' if at(i) == Some('*') => return Err("a comment"),
             '#' => return Err("a `#`"),
             '`' if family == Family::Postgres => return Err("a backtick"),
             '\'' | '"' | '`' => {
                 flush(&mut word, &mut tokens);
+                // A backslash escapes the next character in MySQL (unless `NO_BACKSLASH_ESCAPES`)
+                // and PostgreSQL's `E'..'`, and is itself elsewhere. The two readings end a quote
+                // at the same place unless an odd run of backslashes stands before a quote...
+                let mut backslashes = 0;
                 loop {
                     match at(i) {
                         None => return Err("an unclosed quote"),
-                        Some('\\') => return Err("a backslash"),
                         Some('\0') => return Err("a NUL character"),
                         Some(next) if next == c => {
+                            if family != Family::Sqlite && backslashes % 2 == 1 {
+                                return Err("a backslash before a quote");
+                            }
+                            backslashes = 0;
                             i += 1;
                             if at(i) == Some(c) {
                                 i += 1;
@@ -280,7 +291,10 @@ fn tokens(sql: &str, family: Family) -> Result<Vec<String>, &'static str> {
                                 break;
                             }
                         }
-                        Some(_) => i += 1,
+                        Some(next) => {
+                            backslashes = if next == '\\' { backslashes + 1 } else { 0 };
+                            i += 1;
+                        }
                     }
                 }
             }
@@ -291,8 +305,29 @@ fn tokens(sql: &str, family: Family) -> Result<Vec<String>, &'static str> {
                     None => return Err("an unclosed bracket"),
                 }
             }
+            // SQLite reads `$name`, `:name`, and `@name` as a parameter whose name may hold `$` and
+            // `::`, and, with `(` after it, runs to a space or `)`: a quote in there is the name's...
+            '$' | ':' | '@'
+                if family == Family::Sqlite
+                    && (c != '$' || word.is_empty())
+                    && at(i).is_some_and(|c| identifier(c) || c == '$' || c == ':') =>
+            {
+                let mut length = 0;
+                loop {
+                    match (at(i), at(i + 1)) {
+                        (Some(c), _) if identifier(c) || c == '$' => {
+                            length += 1;
+                            i += 1;
+                        }
+                        (Some(':'), Some(':')) => i += 2,
+                        (Some('('), _) if length > 0 => return Err("a SQLite parameter followed by parentheses"),
+                        _ => break,
+                    }
+                }
+                flush(&mut word, &mut tokens);
+            }
             // Only a numbered parameter, such as PostgreSQL's `$1`: a `$` elsewhere may open a
-            // dollar-quoted string, or name a SQLite parameter...
+            // dollar-quoted string...
             '$' => {
                 let digits = chars[i..].iter().take_while(|c| c.is_ascii_digit()).count();
                 let follows = at(i + digits).is_some_and(|c| identifier(c) || c == '$' || c == '(');
@@ -301,15 +336,6 @@ fn tokens(sql: &str, family: Family) -> Result<Vec<String>, &'static str> {
                 }
                 flush(&mut word, &mut tokens);
                 i += digits;
-            }
-            // SQLite reads `:name(..)` and `@name(..)` as one parameter, up to a space or `)`...
-            ':' | '@' if family == Family::Sqlite && at(i).is_some_and(identifier) => {
-                let length = chars[i..].iter().take_while(|c| identifier(**c)).count();
-                if at(i + length) == Some('(') {
-                    return Err("a SQLite parameter followed by parentheses");
-                }
-                flush(&mut word, &mut tokens);
-                i += length;
             }
             c if identifier(c) => word.push(c),
             ';' | '.' | '(' | ')' | '=' => {
@@ -347,15 +373,14 @@ fn controls_transactions(words: &[&str]) -> bool {
 }
 
 #[cfg(feature = "database")]
-/// The statements that can commit the transaction on MySQL and MariaDB, which a dry run couldn't
-/// roll back: those the server commits before running, and those that run other SQL, such as a
-/// stored procedure's `COMMIT`.
-fn commits_implicitly(first: &str) -> bool {
+/// The statements a MySQL or MariaDB rollback undoes. Those servers commit the transaction
+/// before DDL and many other statements, keep settings and `USE` outside it, and run stored
+/// procedures that may `COMMIT`, so a dry run there runs only data reads and writes.
+fn rolls_back_on_mysql(first: &str) -> bool {
     matches!(
         first,
-        "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "LOCK" | "UNLOCK" | "GRANT" | "REVOKE" | "ANALYZE"
-            | "OPTIMIZE" | "REPAIR" | "FLUSH" | "INSTALL" | "UNINSTALL" | "CACHE" | "LOAD" | "RESET" | "PURGE"
-            | "CHECK" | "IMPORT" | "STOP" | "CHANGE" | "CALL" | "PREPARE" | "EXECUTE"
+        "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "WITH" | "VALUES" | "TABLE" | "EXPLAIN" | "SHOW"
+            | "DESCRIBE" | "DESC"
     )
 }
 
@@ -399,6 +424,7 @@ pub(crate) fn install_database_guard(manager: &laravel::db::DatabaseManager) {
         let covered = scope.covered.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&query.connection);
         if !covered && !in_request {
             scope.known.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(query.connection.clone());
+            scope.unavailable.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&query.connection);
             return Err(match scope.mode {
                 Mode::ReadOnly => UncoveredConnection(query.connection.clone()).into(),
                 _ => DryRunViolation { connection: query.connection.clone(), reason: DryRunRefusal::Uncovered }.into(),
@@ -412,8 +438,8 @@ pub(crate) fn install_database_guard(manager: &laravel::db::DatabaseManager) {
         }
         let refused = |reason| DryRunViolation { connection: query.connection.clone(), reason };
         let mysql = matches!(query.driver, laravel::db::Driver::MySql | laravel::db::Driver::MariaDb);
-        if mysql && commits_implicitly(first) {
-            return Err(refused(DryRunRefusal::CommitsImplicitly(first.to_owned())).into());
+        if mysql && !rolls_back_on_mysql(first) {
+            return Err(refused(DryRunRefusal::NotTransactional(first.to_owned())).into());
         }
         if survives_rollback(&words, mysql) {
             return Err(refused(DryRunRefusal::SurvivesRollback(first.to_owned())).into());
@@ -444,8 +470,9 @@ pub enum DryRunRefusal {
     Uncovered,
     /// A request to the app's routes made the write, outside the session's transactions.
     InRequest,
-    /// MySQL and MariaDB commit the transaction before running this statement, such as `ALTER`.
-    CommitsImplicitly(String),
+    /// On MySQL and MariaDB, a statement other than a data read or write, such as `ALTER`, which
+    /// those servers commit the transaction before running.
+    NotTransactional(String),
     /// The statement's effect outlives a rollback, such as a SQLite `PRAGMA` setting.
     SurvivesRollback(String),
 }
@@ -453,10 +480,10 @@ pub enum DryRunRefusal {
 impl fmt::Display for DryRunViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.reason {
-            DryRunRefusal::CommitsImplicitly(statement) => write!(
+            DryRunRefusal::NotTransactional(statement) => write!(
                 f,
-                "the dry run refused a {statement} statement: on MySQL and MariaDB it can commit the transaction, \
-                 so the dry run couldn't roll anything back"
+                "the dry run refused a {statement} statement: MySQL and MariaDB commit the transaction before many \
+                 statements, so a dry run there runs only data reads and writes (SELECT, INSERT, UPDATE, DELETE, REPLACE)"
             ),
             DryRunRefusal::SurvivesRollback(statement) => write!(
                 f,
@@ -763,6 +790,20 @@ mod tests {
         assert!(unclear("select :a(');commit;--')", Family::Sqlite));
         // A backtick is an operator character in PostgreSQL...
         assert!(unclear("select 1 ` 'x", Family::Postgres));
+        // SQLite parameter names may hold `::` and `$` before the parentheses...
+        assert!(unclear("select $1::(');commit;--')", Family::Sqlite));
+        assert!(unclear("select :a::b$c(');commit;--')", Family::Sqlite));
+        assert!(unclear("select @a::(')", Family::Sqlite));
+        assert!(unclear("select a:b(');commit;--')", Family::Sqlite));
+        // ...and SQLite reads U+FEFF as a space.
+        assert!(unclear("\u{feff}COMMIT", Family::Sqlite));
+        assert!(unclear("select 1 as caf\u{e9}", Family::Postgres));
+        // A backslash is fine where both readings end the quote at the same place...
+        assert!(!unclear("select 'a\\b', 'c\\\\' from t where x like 'd\\_%'", Family::MySql));
+        assert!(unclear("select 'a\\''; commit; --'", Family::MySql));
+        assert!(unclear("select '\\', 1", Family::Postgres));
+        // ...and SQLite never escapes with one, as Laravel's `like .. escape '\'` relies on.
+        assert!(!unclear("select * from t where x like ? escape '\\' and y = 'caf\u{e9}'", Family::Sqlite));
         // ...while what the app and prybox send reads the same everywhere.
         assert!(!unclear("select \"id\", 'a' from \"books\" where \"id\" = $1 and x::text = $2", Family::Postgres));
         assert!(!unclear("select `id` from `books` where `id` = ? and @x = 1", Family::MySql));
@@ -779,7 +820,9 @@ mod tests {
         assert!(survives_rollback(&words(&words_of("set autocommit = 1")), true));
         assert!(!survives_rollback(&words(&words_of("set local statement_timeout = 5")), false));
         assert!(survives_rollback(&words(&words_of("select * from t into outfile 'x'")), true));
-        assert!(commits_implicitly("CALL"));
+        for first in ["CALL", "CREATE", "USE", "SHUTDOWN", "KILL", "HANDLER", "DO"] {
+            assert!(!rolls_back_on_mysql(first), "{first}");
+        }
     }
 
     #[test]

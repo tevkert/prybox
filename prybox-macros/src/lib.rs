@@ -1303,7 +1303,17 @@ fn is_model_type(ty: &Type, models: &[String]) -> bool {
 /// error when not, so no return type breaks the build.
 fn discovered_result(signature: &syn::Signature, invoke: TokenStream2, script_name: &str) -> TokenStream2 {
     let p = quote!(::prybox::__private);
-    let call = if signature.asyncness.is_some() { quote!(#invoke.await) } else { invoke };
+    // An async method's future runs on prybox's runtime only when it's `Send`; one that isn't
+    // fails when called rather than breaks the build...
+    let call = if signature.asyncness.is_some() {
+        quote! {{
+            use #p::{LocalFuture as _, SendFuture as _};
+            let __future = #invoke;
+            (&&#p::FutureOf::of(&__future)).sendable(__future, #script_name)?
+        }.await}
+    } else {
+        invoke
+    };
     match &signature.output {
         ReturnType::Default => quote! {{ #call; ::core::result::Result::<#p::Json, ::laravel::Error>::Ok(#p::Json::Null) }},
         ReturnType::Type(_, ty) if returns_result(ty) => quote! {

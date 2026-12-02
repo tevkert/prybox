@@ -107,7 +107,7 @@ pub(crate) struct State {
     /// Connections a dry run couldn't open on its own, which later dry runs don't wait for again
     /// unless the script uses them.
     #[cfg(feature = "database")]
-    pub unavailable: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    pub unavailable: guard::Covered,
 }
 
 impl State {
@@ -312,6 +312,7 @@ impl State {
         let own = self.session_transactions.load(std::sync::atomic::Ordering::SeqCst);
         if transactions.len() > own {
             self.known_connections.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone());
+            self.unavailable.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
             return Err(match self.mode() {
                 Mode::ReadOnly => guard::UncoveredConnection(key).into(),
                 _ => guard::DryRunViolation { connection: key, reason: guard::DryRunRefusal::Uncovered }.into(),
@@ -328,6 +329,7 @@ impl State {
                 self.harden(&mut transaction, index).await;
                 transactions.push(transaction);
                 self.session_transactions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.unavailable.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
                 Ok(())
             }
             Err(error) => {
@@ -442,6 +444,18 @@ impl Session {
         }
     }
 
+    /// The connections that failed to open, which evaluations skip until one needs them.
+    fn unavailable_connections(&self) -> guard::Covered {
+        #[cfg(feature = "database")]
+        {
+            Arc::clone(&self.state.unavailable)
+        }
+        #[cfg(not(feature = "database"))]
+        {
+            guard::Covered::default()
+        }
+    }
+
     /// Start a session for `app`, with the prybox configuration its service provider registered.
     ///
     /// Call it inside the application's context: a console command, or [`Application::scope`].
@@ -494,7 +508,7 @@ impl Session {
             #[cfg(feature = "database")]
             known_connections: guard::Covered::default(),
             #[cfg(feature = "database")]
-            unavailable: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            unavailable: guard::Covered::default(),
             #[cfg(feature = "database")]
             timeout: std::sync::Mutex::new(None),
             #[cfg(feature = "database")]
@@ -607,7 +621,7 @@ impl Session {
         {
             *self.state.timeout.lock().unwrap_or_else(PoisonError::into_inner) = settings.timeout;
         }
-        let (result, abandoned_transactions) = guard::scope(mode, Arc::clone(&self.state.covered), self.known_connections(), async {
+        let (result, abandoned_transactions) = guard::scope(mode, Arc::clone(&self.state.covered), self.known_connections(), self.unavailable_connections(), async {
             #[cfg(feature = "database")]
             if mode.rolls_back() {
                 if let Err(error) = self.begin_session_transaction(source).await {

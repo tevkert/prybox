@@ -3,7 +3,6 @@
 use std::io::IsTerminal as _;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
 
 use laravel::Application;
 use laravel::console::clap::{self, ArgMatches, CommandFactory, FromArgMatches, Parser};
@@ -166,11 +165,7 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
         config.starting_mode(&environment)
     };
     let timeout = match args.timeout {
-        Some(seconds) if seconds > 0.0 => Some(
-            Duration::try_from_secs_f64(seconds)
-                .map_err(|_| laravel::Error::msg(format!("--timeout {seconds} isn't a number of seconds prybox can wait")))?,
-        ),
-        Some(_) => None,
+        Some(seconds) => crate::engine::timeout_from_seconds(seconds).map_err(|error| laravel::Error::msg(format!("--timeout: {error}")))?,
         None => config.default_timeout,
     };
 

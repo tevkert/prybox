@@ -221,13 +221,12 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
                     send(&failure(&id, "ProtocolError", "an eval request needs `code`"));
                     continue;
                 };
-                let timeout = match request.timeout.map(|seconds| (seconds, Duration::try_from_secs_f64(seconds))) {
-                    Some((seconds, Ok(timeout))) if seconds > 0.0 => Some(timeout),
-                    Some((seconds, Err(_))) if seconds > 0.0 => {
-                        send(&failure(&id, "ProtocolError", format!("`timeout` {seconds} isn't a number of seconds prybox can wait")));
+                let timeout = match request.timeout.map(crate::engine::timeout_from_seconds) {
+                    Some(Ok(timeout)) => timeout,
+                    Some(Err(error)) => {
+                        send(&failure(&id, "ProtocolError", format!("`timeout`: {error}")));
                         continue;
                     }
-                    Some(_) => None,
                     None => options.timeout,
                 };
                 session.set_timeout(timeout);

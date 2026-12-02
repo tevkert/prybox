@@ -246,6 +246,63 @@ pub mod support {
     // the generated code picks an implementation by autoref specialization: `(&Shown(&v)).show(..)`
     // uses `Serialize` when the type has it, and the fallback otherwise.
 
+    // A discovered async method's future isn't known to be `Send`, which prybox's runtime needs.
+    // `(&&FutureOf::of(&future)).sendable(future, ..)` boxes it when it is, and fails otherwise.
+
+    /// The type of a discovered async method's future.
+    pub struct FutureOf<F>(std::marker::PhantomData<fn() -> F>);
+
+    impl<F> FutureOf<F> {
+        #[must_use]
+        pub const fn of(_future: &F) -> Self {
+            Self(std::marker::PhantomData)
+        }
+    }
+
+    /// A future, boxed to run on prybox's runtime.
+    pub type Sendable<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+    pub trait SendFuture {
+        type Future: Future;
+        /// # Errors
+        /// Never: the future is `Send`.
+        fn sendable<'a>(&self, future: Self::Future, function: &str) -> laravel::Result<Sendable<'a, <Self::Future as Future>::Output>>
+        where
+            Self::Future: 'a;
+    }
+
+    impl<F: Future + Send> SendFuture for &FutureOf<F> {
+        type Future = F;
+        fn sendable<'a>(&self, future: F, _function: &str) -> laravel::Result<Sendable<'a, F::Output>>
+        where
+            F: 'a,
+        {
+            Ok(Box::pin(future))
+        }
+    }
+
+    pub trait LocalFuture {
+        type Future: Future;
+        /// # Errors
+        /// Always: the future isn't `Send`.
+        fn sendable<'a>(&self, future: Self::Future, function: &str) -> laravel::Result<Sendable<'a, <Self::Future as Future>::Output>>
+        where
+            Self::Future: 'a;
+    }
+
+    impl<F: Future> LocalFuture for FutureOf<F> {
+        type Future = F;
+        fn sendable<'a>(&self, future: F, function: &str) -> laravel::Result<Sendable<'a, F::Output>>
+        where
+            F: 'a,
+        {
+            drop(future);
+            Err(laravel::Error::msg(format!(
+                "{function}(): its future isn't `Send`, so prybox can't run it; mark it `#[prybox::expose(skip)]`, or keep values that aren't `Send` out of it"
+            )))
+        }
+    }
+
     /// A discovered method's result, on its way to JSON.
     pub struct Shown<'a, T>(pub &'a T);
 

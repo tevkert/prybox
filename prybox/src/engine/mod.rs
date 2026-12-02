@@ -202,6 +202,24 @@ pub struct EvalSettings {
 
 /// Cancels JavaScript that runs past its deadline or that the user cancels, even a busy loop
 /// that never awaits: QuickJS polls [`Interrupt::should_interrupt`] while it runs.
+/// A timeout of `seconds`: none for 0, and an error for one prybox can't wait: negative, not a
+/// number, or past what the clock holds.
+///
+/// # Errors
+///
+/// Fails, saying why, for a timeout prybox can't wait.
+pub(crate) fn timeout_from_seconds(seconds: f64) -> Result<Option<Duration>, String> {
+    if seconds == 0.0 {
+        return Ok(None);
+    }
+    Some(seconds)
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .filter(|timeout| Instant::now().checked_add(*timeout).is_some())
+        .map(Some)
+        .ok_or_else(|| format!("a timeout of {seconds} isn't a number of seconds prybox can wait; use 0 for none"))
+}
+
 #[derive(Default)]
 struct Interrupt {
     deadline: Mutex<Option<Instant>>,
@@ -214,7 +232,7 @@ struct Interrupt {
 impl Interrupt {
     fn arm(&self, timeout: Option<Duration>) {
         *self.deadline.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            timeout.map(|timeout| Instant::now() + timeout);
+            timeout.and_then(|timeout| Instant::now().checked_add(timeout));
         self.fired.store(false, Ordering::SeqCst);
         self.cancelled.store(false, Ordering::SeqCst);
         self.running.store(true, Ordering::SeqCst);

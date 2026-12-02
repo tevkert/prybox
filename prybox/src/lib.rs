@@ -133,7 +133,7 @@ pub mod __private {
     pub use crate::expose::support::{
         Arg, ArgDeserialize, ArgModel, ArgOptionalModel, FailDisplay, FailFallback, FailInto, Failure, InferredDeserialize,
         InferredFallback, ShowFallback,
-        ShowSerialize, Shown, argument, result, unreachable_value,
+        ShowSerialize, Shown, argument, result, unreachable_value, FutureOf, LocalFuture, SendFuture, Sendable,
     };
     #[cfg(feature = "database")]
     pub use crate::models::ModelMethod;
