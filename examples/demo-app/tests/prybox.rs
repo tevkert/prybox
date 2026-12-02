@@ -2336,6 +2336,7 @@ async fn scripts_pass_values_as_javascript_means_them(app: Application) {
     seed(&app).await;
     let script = r#"
         const opts = {};
+        const dune = BigInt((await db.books.where("title", "Dune").first()).id);
         await db.books.where("title", "Dune").update({ title: "Dune", isbn: opts.isbn });
         let typo = null;
         try { db.books.where("isbn", opts.isbm); } catch (e) { typo = e.name; }
@@ -2345,8 +2346,8 @@ async fn scripts_pass_values_as_javascript_means_them(app: Application) {
             (await db.books.where("title", "Dune").first()).isbn,
             typo,
             limit,
-            (await db.books.where("id", 1n).orderBy("id").get()).length,
-            (await Book.find(1n)).title,
+            (await db.books.where("id", dune).orderBy("id").get()).length,
+            (await Book.find(dune)).title,
             ["Dune 😀".slice(0, 6), 1],
             await db.transaction(async (tx) => await tx.books.count()),
             String(db.books.whereRaw("pages > 300").orderByRaw("pages desc")),
