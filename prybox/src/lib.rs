@@ -34,6 +34,7 @@ mod command;
 #[cfg(feature = "database")]
 mod convert;
 mod debug_json;
+mod exact;
 pub mod engine;
 mod events;
 pub mod expose;

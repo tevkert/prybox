@@ -1642,3 +1642,161 @@ async fn config_shows_every_section_without_secrets(app: Application) {
     assert_eq!(code, 1);
     assert!(report["error"]["message"].as_str().unwrap().contains("It has: provider, api_key"), "{report}");
 }
+
+// -------------------------------------------------------------------------------------------------
+// Production defaults, and what the database itself enforces
+// -------------------------------------------------------------------------------------------------
+
+#[laravel::test]
+async fn production_starts_read_only() {
+    let file = std::env::temp_dir().join(format!("prybox-production-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let url = format!("sqlite://{}?mode=rwc", file.display());
+    let app = app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("APP_ENV", "production"),
+            ("BCRYPT_ROUNDS", "4"),
+            ("CACHE_STORE", "database"),
+            ("QUEUE_CONNECTION", "database"),
+            ("SESSION_DRIVER", "memory"),
+            ("OTEL_SDK_DISABLED", "true"),
+            ("DATABASE_URL", url.as_str()),
+            ("REPORTING_DATABASE_URL", "sqlite::memory:"),
+        ])
+        .with_providers(|providers| {
+            providers.add(app::prybox().audit_log(prybox::AuditLog::Off).build());
+        })
+        .create();
+    let migrated = app.command_args(["migrate", "--force"]).await;
+    assert_eq!(migrated.exit_code(), 0, "{}{}", migrated.output(), migrated.error_output());
+    let (code, report) = pry_json(&app, r#"await Users.insert({ name: "x", email: "x@example.com", password: "x" })"#, &[]).await;
+    assert_eq!(code, 3, "production starts read-only: {report}");
+    assert_eq!(report["mode"], json!("read-only"));
+    let (code, report) = pry_json(&app, r#"await User.create({ name: "x", email: "x@example.com", password: "x" }); await User.count()"#, &["--write"]).await;
+    assert_eq!((code, report["result"].clone()), (0, json!(1)), "--write opts in: {report}");
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn databases_enforce_the_session_modes(app: Application) {
+    seed(&app).await;
+    let driver = eval(&app, "await db.driver()").await;
+    let (setting, expected) = match driver.as_str().unwrap() {
+        "PostgreSQL" => ("show transaction_read_only", json!("on")),
+        "SQLite" => ("pragma query_only", json!(1)),
+        // MySQL and MariaDB can't make a transaction read-only once it has begun...
+        _ => ("select 1", json!(1)),
+    };
+    let (code, report) = pry_json(&app, &format!("await db.scalar({setting:?})"), &["--read-only"]).await;
+    assert_eq!((code, report["result"].clone()), (0, expected), "read-only, in the database: {report}");
+
+    let timeout = match driver.as_str().unwrap() {
+        "PostgreSQL" => Some(("show statement_timeout", json!("5s"))),
+        "MySQL" => Some(("select @@SESSION.max_execution_time", json!(5000))),
+        "MariaDB" => Some(("select @@SESSION.max_statement_time", json!(5.0))),
+        _ => None,
+    };
+    if let Some((query, expected)) = timeout {
+        let (code, report) = pry_json(&app, &format!("await db.scalar({query:?})"), &["--dry-run", "--timeout", "5"]).await;
+        assert_eq!(code, 0, "{report}");
+        let same = match (&report["result"], &expected) {
+            (Json::Number(got), Json::Number(want)) => got.as_f64() == want.as_f64(),
+            (got, want) => got == want,
+        };
+        assert!(same, "the timeout, on the server: {report}, expected {expected}");
+    }
+
+    // What a read-only session set on its connection doesn't outlive it...
+    for _ in 0..3 {
+        eval(&app, "await db.scalar('select count(*) from books')").await;
+        let (code, report) = pry_json(&app, "await db.scalar('select count(*) from books')", &["--read-only"]).await;
+        assert_eq!(code, 0, "{report}");
+        assert_eq!(eval(&app, r#"await Books.where("title", "Dune").update({ pages: 413 })"#).await, json!(1));
+    }
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn sessions_keep_their_transactions(app: Application) {
+    seed(&app).await;
+    let (code, _) = pry_json(&app, r#"await db.execute("COMMIT")"#, &["--read-only"]).await;
+    assert_eq!(code, 3);
+    let (code, report) = pry_json(&app, r#"await db.execute("COMMIT")"#, &["--dry-run"]).await;
+    assert_eq!(code, 3, "{report}");
+    assert!(report["error"]["message"].as_str().unwrap().contains("would end the session's transaction"), "{report}");
+    let (code, report) = pry_json(&app, r#"await db.query("rollback")"#, &["--dry-run"]).await;
+    assert_eq!(code, 3, "{report}");
+
+    // A dry run's writes stay rolled back...
+    let (code, _) = pry_json(&app, r#"await Books.where("title", "Dune").update({ pages: 1 }); await db.transaction(async () => { await Books.where("title", "Emma").update({ pages: 1 }); })"#, &["--dry-run"]).await;
+    assert_eq!(code, 0);
+    assert_eq!(eval(&app, r#"await Books.where("pages", 1).count()"#).await, json!(0));
+
+    // ...and on MySQL and MariaDB, which commit before DDL, a dry run refuses it.
+    let driver = eval(&app, "await db.driver()").await;
+    let (code, report) = pry_json(&app, r#"await db.execute("create table dry_run_probe (x integer)")"#, &["--dry-run"]).await;
+    if matches!(driver.as_str().unwrap(), "MySQL" | "MariaDB") {
+        assert_eq!(code, 3, "{report}");
+        assert!(report["error"]["message"].as_str().unwrap().contains("commit the transaction before running it"), "{report}");
+    } else {
+        assert_eq!(code, 0, "{report}");
+        assert!(!eval(&app, "await db.tables()").await.as_array().unwrap().contains(&json!("dry_run_probe")), "the DDL rolled back");
+    }
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn large_integers_stay_exact(app: Application) {
+    // On the in-memory reporting database, so the large ID doesn't move a shared table's
+    // auto-increment counter for other tests on MySQL...
+    let script = format!(
+        r#"{CREATE_EVENTS};
+        await db.connection("reporting").table("events").insert({{ id: "9007199254740993", name: "Big" }});
+        const row = await db.connection("reporting").table("events").where("name", "Big").first();
+        const model = await Event.find("9007199254740993");
+        await model.update({{ name: "Bigger" }});
+        [row.id, model.id, model.name, (await Event.find(row.id)).name, await db.connection("reporting").table("events").where("id", row.id).count()]"#
+    );
+    assert_eq!(
+        eval(&app, &script).await,
+        json!(["9007199254740993", "9007199254740993", "Bigger", "Bigger", 1]),
+        "a 64-bit ID past 2^53 crosses as its exact digits, and works as a key"
+    );
+    // A job's i64 field takes such an ID too...
+    let (code, report) = pry_json(&app, r#"await queue.dispatch("ReindexBook", { book_id: "9007199254740993" })"#, &[]).await;
+    assert_eq!(code, 0, "{report}");
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn json_output_caps_long_lists(app: Application) {
+    seed(&app).await;
+    let (code, report) = pry_json(&app, r#"({ books: await Books.orderBy("id").pluck("title"), count: 3 })"#, &["--max-rows", "2"]).await;
+    assert_eq!(code, 0);
+    assert_eq!(report["result"], json!({ "books": ["Dune", "Emma"], "count": 3 }));
+    assert_eq!(report["truncated"], json!([{ "path": "result.books", "total": 3, "shown": 2 }]));
+    assert!(report["hint"].as_str().unwrap().contains("--max-rows"));
+
+    let (_, report) = pry_json(&app, r#"await Books.pluck("title")"#, &[]).await;
+    assert!(report.get("truncated").is_none(), "short lists are whole");
+    let (_, report) = pry_json(&app, r#"Array.from({ length: 250 }, (_, i) => i)"#, &[]).await;
+    assert_eq!(report["result"].as_array().unwrap().len(), prybox::headless::DEFAULT_MAX_ROWS, "{}", report["truncated"]);
+    let (_, report) = pry_json(&app, r#"Array.from({ length: 250 }, (_, i) => i)"#, &["--max-rows", "0"]).await;
+    assert_eq!(report["result"].as_array().unwrap().len(), 250, "0 shows everything");
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn sessions_read_table_details_as_scripts_use_them(app: Application) {
+    let session = Session::start(&app, SessionOptions::default()).await.unwrap();
+    assert!(session.schema().table("books").is_some(), "the tables are known from the start");
+    assert!(session.schema().tables.iter().all(|table| !table.loaded), "but not their columns: one query to start");
+
+    let counted = session.eval(r#"await Books.join("users", "users.id", "books.user_id").where("title", "x").count()"#).await;
+    assert!(counted.result.is_ok(), "{:?}", counted.result.err());
+    let schema = session.schema();
+    assert!(schema.table("books").unwrap().loaded && schema.table("users").unwrap().loaded, "the query's tables, joined ones too");
+    assert!(!schema.table("jobs").unwrap().loaded, "and no others");
+
+    let typo = session.eval(r#"await Books.where("titel", "x").count()"#).await;
+    assert!(typo.result.unwrap_err().message().contains("did you mean `title`"), "the checks still work");
+
+    session.load_schema().await;
+    assert!(session.schema().tables.iter().all(|table| table.loaded));
+}

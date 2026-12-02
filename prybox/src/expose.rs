@@ -65,7 +65,7 @@ pub mod support {
     /// Fails when the argument doesn't fit the parameter's type.
     pub fn argument<T: DeserializeOwned>(args: &[Json], index: usize, function: &str, param: &str) -> laravel::Result<T> {
         let value = args.get(index).cloned().unwrap_or(Json::Null);
-        serde_json::from_value(value).map_err(|error| {
+        crate::exact::deserialize(value).map_err(|error| {
             laravel::Error::msg(format!("{function}(): argument {} (`{param}`) doesn't fit: {error}", index + 1))
         })
     }

@@ -21,6 +21,7 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/routes", "list the application's routes"),
     ("/ro", "toggle read-only mode (writes refused, transaction rolled back)"),
     ("/dry", "toggle dry-run mode (writes rolled back after each input)"),
+    ("/write", "allow writes, even in production"),
     ("/timeout", "show or set the evaluation timeout: /timeout 30, /timeout off"),
     ("/table", "toggle showing arrays of rows as tables"),
     ("/copy", "copy the last result to the clipboard"),
@@ -82,6 +83,7 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
         "/clear" | "/cls" => return Outcome::ClearScreen,
 
         "/tables" => {
+            session.load_schema().await;
             let schema = session.schema();
             if let Some(error) = &schema.error {
                 println!("{}", palette::WARNING.paint(format!("The schema couldn't be read: {error}")));
@@ -110,6 +112,7 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
                 println!("Usage: /schema <table>");
                 return Outcome::Continue;
             }
+            session.load_schema().await;
             let schema = session.schema();
             match schema.table(argument) {
                 None => println!("{}", palette::ERROR.paint(format!("No table named `{argument}`."))),
@@ -213,15 +216,24 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
             }
         }
 
-        "/ro" | "/readonly" => {
-            let mode = if session.mode() == Mode::ReadOnly { Mode::Normal } else { Mode::ReadOnly };
+        // Leaving a mode returns to normal, except in production, where writes take `/write`...
+        "/ro" | "/readonly" | "/dry" | "/dryrun" => {
+            let toggled = if matches!(name, "/ro" | "/readonly") { Mode::ReadOnly } else { Mode::DryRun };
+            let mode = match (session.mode() == toggled, state.environment == "production") {
+                (false, _) => toggled,
+                (true, false) => Mode::Normal,
+                (true, true) if toggled == Mode::DryRun => Mode::ReadOnly,
+                (true, true) => {
+                    println!("{}", palette::WARNING.paint("This is production: allow writes with /write."));
+                    return Outcome::Continue;
+                }
+            };
             session.set_mode(mode);
             announce_mode(mode, &state.environment);
         }
-        "/dry" | "/dryrun" => {
-            let mode = if session.mode() == Mode::DryRun { Mode::Normal } else { Mode::DryRun };
-            session.set_mode(mode);
-            announce_mode(mode, &state.environment);
+        "/write" => {
+            session.set_mode(Mode::Normal);
+            announce_mode(Mode::Normal, &state.environment);
         }
 
         "/timeout" => match argument {

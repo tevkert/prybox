@@ -28,6 +28,7 @@ pub(super) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
     let loads: crate::models::Loads = serde_json::from_value(spec_json.clone()).unwrap_or_default();
     let spec: Spec = serde_json::from_value(spec_json)?;
     state.prepare_connection(ops.connection).await.map_err(laravel_error)?;
+    tables::prepare(state, &spec, Some(&ops)).await;
     let compiled = tables::compile(state, spec, Some(&ops))?;
     if compiled.selected || compiled.reshaped {
         return Err(HostError::new(format!(

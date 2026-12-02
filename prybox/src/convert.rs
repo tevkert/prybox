@@ -198,6 +198,10 @@ pub fn bind_for_column(value: &Json, column_type: Option<&str>, driver: Driver) 
             Decimal::from_str(&number.to_string()).map_or_else(|_| number_value(number), |d| Value::Decimal(Some(Cow::Owned(d))))
         }
         Json::Number(number) => number_value(number),
+        // An integer too large for JavaScript arrives as its digits...
+        Json::String(text) if kind.contains("INT") || kind.contains("SERIAL") => {
+            text.parse::<i64>().map_or_else(|_| bind(value), |n| Value::BigInteger(Some(n)))
+        }
         Json::String(text) if driver == Driver::Postgres => parse_for_postgres(text, kind),
         Json::String(text) => Value::Text(Some(Cow::Owned(text.clone()))),
         Json::Array(_) | Json::Object(_) => Value::json(value),
@@ -316,3 +320,4 @@ mod tests {
         assert_eq!(decimal_json("12345678901234567890.1"), Json::from("12345678901234567890.1"));
     }
 }
+

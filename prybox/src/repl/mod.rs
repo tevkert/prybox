@@ -47,6 +47,8 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
 
     let (editor, warning) = Editor::spawn(history_path(options.history), Arc::clone(&completion))?;
     banner(&session, &options.environment);
+    // Columns for completion, while the user types the first input...
+    session.load_schema_in_background();
     if let Some(warning) = warning {
         println!("{}", palette::WARNING.paint(warning));
     }

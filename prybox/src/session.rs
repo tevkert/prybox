@@ -94,6 +94,14 @@ pub(crate) struct State {
     /// The named connections this session has used, which later dry runs cover from the start.
     #[cfg(feature = "database")]
     pub known_connections: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// The running evaluation's timeout, which the session's transactions also give the database.
+    #[cfg(feature = "database")]
+    pub timeout: std::sync::Mutex<Option<Duration>>,
+    /// Statements that undo what a session transaction set on its connection, such as SQLite's
+    /// `PRAGMA query_only = OFF`, by the transaction's place in `transactions`. They run before it
+    /// rolls back.
+    #[cfg(feature = "database")]
+    pub teardowns: std::sync::Mutex<Vec<(usize, String)>>,
     /// Open `chunk`/`lazy` page streams, by handle. The evaluation's end drops any left.
     #[cfg(feature = "database")]
     pub cursors: tokio::sync::Mutex<std::collections::HashMap<u64, crate::models::Pages>>,
@@ -173,6 +181,113 @@ impl State {
         Ok(())
     }
 
+    /// Have the database enforce what the session promises, on a session transaction that just
+    /// began at `index` in `transactions`: read-only where the database can make the transaction
+    /// read-only, and the evaluation's timeout as a statement timeout, so a slow query stops on
+    /// the server, not only in prybox.
+    ///
+    /// MySQL and MariaDB can't make a transaction read-only once it has begun, so there the
+    /// guard and the rollback do that alone.
+    #[cfg(feature = "database")]
+    async fn harden(&self, transaction: &mut laravel::db::AnyTransaction<'static>, index: usize) {
+        use laravel::db::Driver;
+        use laravel::db::sqlx::AssertSqlSafe;
+
+        let read_only = self.mode() == Mode::ReadOnly;
+        let timeout = *self.timeout.lock().unwrap_or_else(PoisonError::into_inner);
+        let millis = timeout.map(|timeout| timeout.as_millis().max(1));
+        let mut statements: Vec<String> = Vec::new();
+        let mut teardown: Vec<String> = Vec::new();
+
+        guard::internal(async {
+            match transaction.driver() {
+                Driver::Postgres => {
+                    if read_only {
+                        statements.push("SET TRANSACTION READ ONLY".into());
+                    }
+                    // `SET LOCAL` ends with the transaction...
+                    if let Some(millis) = millis {
+                        statements.push(format!("SET LOCAL statement_timeout = {millis}"));
+                    }
+                }
+                Driver::Sqlite => {
+                    if read_only {
+                        statements.push("PRAGMA query_only = ON".into());
+                        teardown.push("PRAGMA query_only = OFF".into());
+                    }
+                }
+                Driver::MySql => {
+                    if let Some(millis) = millis {
+                        let previous = transaction.query(AssertSqlSafe("SELECT @@SESSION.max_execution_time")).scalar::<u64>().await;
+                        if let Ok(previous) = previous {
+                            statements.push(format!("SET SESSION max_execution_time = {millis}"));
+                            teardown.push(format!("SET SESSION max_execution_time = {}", previous.unwrap_or(0)));
+                        }
+                    }
+                }
+                Driver::MariaDb => {
+                    if let Some(timeout) = timeout {
+                        let previous = transaction.query(AssertSqlSafe("SELECT @@SESSION.max_statement_time")).scalar::<f64>().await;
+                        if let Ok(previous) = previous {
+                            statements.push(format!("SET SESSION max_statement_time = {}", timeout.as_secs_f64()));
+                            teardown.push(format!("SET SESSION max_statement_time = {}", previous.unwrap_or(0.0)));
+                        }
+                    }
+                }
+            }
+            for sql in &statements {
+                if let Err(error) = transaction.query(AssertSqlSafe(sql.clone())).statement().await {
+                    (self.log_sink)(LogLevel::Warn, format!("prybox: `{sql}` failed, so the database doesn't enforce it: {error:#}"));
+                }
+            }
+        })
+        .await;
+        let mut teardowns = self.teardowns.lock().unwrap_or_else(PoisonError::into_inner);
+        teardowns.extend(teardown.into_iter().map(|sql| (index, sql)));
+    }
+
+    /// Read the details of each of `tables` that the session hasn't read yet: their columns and
+    /// primary keys. A table that can't be read stays without details, and queries on it skip the
+    /// column checks that need them.
+    #[cfg(feature = "database")]
+    pub async fn ensure_tables(&self, connection: Option<&str>, tables: &[String]) {
+        let key = self.connection_key(connection);
+        let missing: Vec<String> = self.with_schema(key.as_deref(), |schema| {
+            let mut missing: Vec<String> =
+                tables.iter().filter(|name| schema.table(name).is_some_and(|table| !table.loaded)).cloned().collect();
+            missing.sort();
+            missing.dedup();
+            missing
+        });
+        for name in missing {
+            // Inside the session's transaction, so a single-connection database doesn't wait on it...
+            let details = self.in_transaction(crate::schema::table_details(key.as_deref(), &name)).await;
+            let Ok((columns, primary_key)) = details else { continue };
+            let update = |schema: &mut SchemaInfo| {
+                if let Some(table) = schema.tables.iter_mut().find(|table| table.name == name) {
+                    table.columns.clone_from(&columns);
+                    table.primary_key.clone_from(&primary_key);
+                    table.loaded = true;
+                }
+            };
+            match &key {
+                None => update(&mut self.schema.write().unwrap_or_else(PoisonError::into_inner)),
+                Some(name) => {
+                    if let Some(schema) = self.schemas.write().unwrap_or_else(PoisonError::into_inner).get_mut(name) {
+                        update(schema);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Read every table's details on the default connection, for the REPL's completion.
+    #[cfg(feature = "database")]
+    pub async fn ensure_all_tables(&self) {
+        let names = self.schema.read().unwrap_or_else(PoisonError::into_inner).table_names();
+        self.ensure_tables(None, &names).await;
+    }
+
     /// Forget a named connection's schema, after a script changed it.
     #[cfg(feature = "database")]
     pub fn forget_schema(&self, connection: Option<&str>) {
@@ -209,7 +324,9 @@ impl State {
             None => connection.begin().await,
         };
         match begun {
-            Ok(transaction) => {
+            Ok(mut transaction) => {
+                let index = transactions.len();
+                self.harden(&mut transaction, index).await;
                 transactions.push(transaction);
                 self.session_transactions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
@@ -235,7 +352,14 @@ struct SessionHost(Arc<State>);
 
 impl Host for SessionHost {
     fn call(&self, name: String, args: Vec<Json>) -> BoxFuture<'static, Result<Json, HostError>> {
-        Box::pin(crate::panic_guard::Guarded::new(Box::pin(crate::bindings::dispatch(Arc::clone(&self.0), name, args))))
+        let call = crate::panic_guard::Guarded::new(Box::pin(crate::bindings::dispatch(Arc::clone(&self.0), name, args)));
+        Box::pin(async move {
+            // JavaScript numbers round integers past 2^53, such as large IDs...
+            call.await.map(|mut value| {
+                crate::exact::exact_integers(&mut value);
+                value
+            })
+        })
     }
 
     fn log(&self, level: LogLevel, message: String) {
@@ -362,6 +486,10 @@ impl Session {
             #[cfg(feature = "database")]
             unavailable: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             #[cfg(feature = "database")]
+            timeout: std::sync::Mutex::new(None),
+            #[cfg(feature = "database")]
+            teardowns: std::sync::Mutex::new(Vec::new()),
+            #[cfg(feature = "database")]
             cursors: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             #[cfg(feature = "database")]
             next_cursor: std::sync::atomic::AtomicU64::new(1),
@@ -466,6 +594,10 @@ impl Session {
         self.audit(AuditPhase::Started, source, mode, None, None);
         let started = Instant::now();
 
+        #[cfg(feature = "database")]
+        {
+            *self.state.timeout.lock().unwrap_or_else(PoisonError::into_inner) = settings.timeout;
+        }
         let (result, abandoned_transactions) = guard::scope(mode, Arc::clone(&self.state.covered), async {
             #[cfg(feature = "database")]
             if mode.rolls_back() {
@@ -495,7 +627,8 @@ impl Session {
         let connection = laravel::db::default_connection().map_err(|error| format!("{error:#}"))?;
         let name = connection.name().to_owned();
         self.state.covered.lock().unwrap_or_else(PoisonError::into_inner).insert(name.clone());
-        let transaction = connection.begin().await.map_err(|error| format!("{error:#}"))?;
+        let mut transaction = connection.begin().await.map_err(|error| format!("{error:#}"))?;
+        self.state.harden(&mut transaction, 0).await;
         self.state.transactions.lock().await.push(transaction);
         self.state.session_transactions.store(1, std::sync::atomic::Ordering::SeqCst);
 
@@ -535,7 +668,16 @@ impl Session {
             let own = self.state.session_transactions.swap(0, std::sync::atomic::Ordering::SeqCst);
             self.state.covered.lock().unwrap_or_else(PoisonError::into_inner).clear();
             let abandoned = transactions.len().saturating_sub(own);
-            while let Some(transaction) = transactions.pop() {
+            let mut teardowns = std::mem::take(&mut *self.state.teardowns.lock().unwrap_or_else(PoisonError::into_inner));
+            while let Some(mut transaction) = transactions.pop() {
+                let index = transactions.len();
+                for (_, sql) in teardowns.iter().filter(|(at, _)| *at == index) {
+                    let undone = guard::internal(transaction.query(laravel::db::sqlx::AssertSqlSafe(sql.clone())).statement()).await;
+                    if let Err(error) = undone {
+                        (self.state.log_sink)(LogLevel::Error, format!("prybox: `{sql}` failed: {error:#}"));
+                    }
+                }
+                teardowns.retain(|(at, _)| *at != index);
                 if let Err(error) = transaction.rollback().await {
                     (self.state.log_sink)(LogLevel::Error, format!("prybox: rolling back failed: {error:#}"));
                 }
@@ -686,6 +828,22 @@ impl Session {
         }
         #[cfg(not(feature = "database"))]
         Vec::new()
+    }
+
+    /// Read every table's columns and key, which a session otherwise reads as scripts use each
+    /// table, such as for the REPL's completion and `/tables`.
+    pub async fn load_schema(&self) {
+        #[cfg(feature = "database")]
+        self.state.ensure_all_tables().await;
+    }
+
+    /// Read every table's details in the background, in the application's context.
+    pub fn load_schema_in_background(&self) {
+        #[cfg(feature = "database")]
+        {
+            let state = Arc::clone(&self.state);
+            drop(laravel::task::spawn(async move { state.ensure_all_tables().await }));
+        }
     }
 
     /// The schema the session introspected.

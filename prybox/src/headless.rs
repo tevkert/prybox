@@ -42,6 +42,32 @@ pub(crate) struct Options {
     pub proxies: bool,
     /// Files to run before the script, as `(name, source)`.
     pub includes: Vec<(String, String)>,
+    /// With `--json`, the most items of each list the result shows; 0 for all.
+    pub max_rows: usize,
+}
+
+/// How many items of each list `--json` shows unless `--max-rows` says otherwise.
+pub const DEFAULT_MAX_ROWS: usize = 200;
+
+/// Cut each list in `value` to `max` items, and record where, as `{ path, total, shown }`.
+fn truncate(value: &mut Json, max: usize, path: &str, cut: &mut Vec<Json>) {
+    match value {
+        Json::Array(items) => {
+            if items.len() > max {
+                cut.push(json!({ "path": path, "total": items.len(), "shown": max }));
+                items.truncate(max);
+            }
+            for (index, item) in items.iter_mut().enumerate() {
+                truncate(item, max, &format!("{path}[{index}]"), cut);
+            }
+        }
+        Json::Object(fields) => {
+            for (name, field) in fields.iter_mut() {
+                truncate(field, max, &format!("{path}.{name}"), cut);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The exit code for an evaluation's error.
@@ -102,13 +128,25 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
         let duration_ms = u64::try_from(evaluation.duration.as_millis()).unwrap_or(u64::MAX);
         return Ok(match &evaluation.result {
             Ok(output) => {
+                let mut result = output.to_json();
+                let mut cut = Vec::new();
+                if options.max_rows > 0 {
+                    truncate(&mut result, options.max_rows, "result", &mut cut);
+                }
                 let mut report = json!({
                     "ok": true,
-                    "result": output.to_json(),
+                    "result": result,
                     "logs": logs,
                     "mode": evaluation.mode,
                     "durationMs": duration_ms,
                 });
+                if !cut.is_empty() {
+                    report["truncated"] = json!(cut);
+                    report["hint"] = json!(format!(
+                        "lists were cut to {} items; narrow the query (where, limit, pluck, count), page with chunkById, or pass --max-rows",
+                        options.max_rows
+                    ));
+                }
                 if evaluation.abandoned_transactions > 0 {
                     report["warnings"] = json!([format!(
                         "rolled back {} transaction(s) the script left open",

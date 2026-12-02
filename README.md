@@ -328,6 +328,18 @@ With `--json`, stdout gets one object on success, and stderr gets one object on 
 | 3 | Read-only or dry-run mode refused something the script did |
 | 124 | `--timeout` cancelled the script |
 
+**In production, prybox starts read-only.** When `APP_ENV` is `production`, a session refuses writes unless you pass `--write` (or type `/write` in the REPL), so a script or an agent pointed at production can't change data by accident. Choose another start with `.production_mode(..)`.
+
+**Long results are cut.** With `--json`, each list in the result shows at most 200 items, and the report says what it cut, so a large table doesn't flood an agent's context:
+
+```json
+{"ok":true,"result":[...],"truncated":[{"path":"result","total":48210,"shown":200}],"hint":"lists were cut to 200 items; narrow the query ..."}
+```
+
+Narrow the query (`where`, `limit`, `pluck`, `count`), page through it with `chunkById`, or pass `--max-rows N` (0 shows everything).
+
+**Large integers stay exact.** JavaScript numbers hold integers exactly up to 2^53, so a 64-bit ID beyond that reaches scripts as a string of its digits, such as `"9007199254740993"`, and works anywhere an ID goes: `where`, `find`, a model argument, a job's field.
+
 ### Modes
 
 | | normal | `--dry-run` | `--read-only` |
@@ -351,7 +363,18 @@ Both modes cover every database connection:
   
   A dry-run write on any other connection is refused, never kept. That only happens when app code writes to a connection the session has never seen. Using that connection before any `db.transaction(..)` covers it.
 
-Read-only mode has three layers. Bindings that write refuse to run. A database guard (`DatabaseManager::before_executing`, scoped to prybox evaluations) rejects any statement that isn't plainly a read, so `db.query("delete ... returning *")` is caught too. And every evaluation runs in a transaction that always rolls back. A script that catches a refusal and carries on still leaves no trace.
+Read-only mode has four layers:
+
+1. **Bindings** that write refuse to run.
+2. **A database guard** (`DatabaseManager::before_executing`, scoped to prybox evaluations) rejects any statement that isn't plainly a read, so `db.query("delete ... returning *")` is caught too.
+3. **The database itself** enforces it where it can. PostgreSQL makes the transaction read-only (`SET TRANSACTION READ ONLY`), and SQLite turns on `PRAGMA query_only`. MySQL and MariaDB can't change a transaction that has begun, so there the other layers do the work.
+4. **Every evaluation runs in a transaction that always rolls back.** A script that catches a refusal and carries on still leaves no trace.
+
+In both modes, a statement that would end the session's transaction (`COMMIT`, `ROLLBACK`, `BEGIN`, `SAVEPOINT`) is refused. Use `db.transaction(..)` instead. On MySQL and MariaDB, a dry run also refuses DDL (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, ...), because those databases commit the transaction before running it.
+
+**Timeouts reach the server.** In read-only and dry-run sessions, `--timeout` also becomes the database's own statement limit: `statement_timeout` on PostgreSQL, `max_execution_time` on MySQL (which limits `SELECT`s), and `max_statement_time` on MariaDB. A slow query then stops on the server, not just in prybox. In normal mode there's no session transaction to scope the limit to, so only the script stops.
+
+**Starting is one query.** A session reads the database's table names when it starts. It reads a table's columns and key the first time a script uses that table, including tables a query joins or follows with `whereHas`. So startup stays fast against a large remote database. The REPL reads the rest in the background, for completion.
 
 ### Bugs in app code
 
@@ -375,7 +398,7 @@ use prybox::{AuditLog, Mode, Prybox};
 providers.add(
     Prybox::configure()
         .command_name("tinker")                       // `./app tinker`
-        .production_mode(Mode::ReadOnly)              // `--write` opts back in
+        .production_mode(Mode::DryRun)                // read-only by default; `--write` opts in
         .default_timeout(Duration::from_secs(60))
         .with_job::<ReindexBook>()                    // only for jobs outside `prybox::jobs!()`
         .with_fn("reparseBook", |app, args| async move { Ok(json!({ "ok": true })) })

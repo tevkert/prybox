@@ -382,6 +382,7 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
     let spec: Spec = args.get(0)?;
     let connection = model.as_ref().map_or(spec.connection.clone(), |model| model.connection.map(str::to_owned));
     state.prepare_connection(connection.as_deref()).await.map_err(laravel_error)?;
+    prepare(state, &spec, model.as_ref()).await;
     if let Some(scope) = spec.scopes.first() {
         return Err(HostError::new(format!(
             "`{scope}` reshapes the query, so it works with get, first, count, exists, and pluck; filter with a where or a condition scope here"
@@ -607,6 +608,36 @@ fn require_constraint(compiled: &Compiled, everything: bool, method: &str, alter
     )))
 }
 
+/// Read the details of the tables a query uses, before it compiles: its own, the ones it joins,
+/// and those its `whereHas` clauses follow.
+pub(crate) async fn prepare(state: &State, spec: &Spec, model: Option<&crate::models::ModelOps>) {
+    fn related(state: &State, wheres: &[Where], model: Option<&crate::models::ModelOps>, found: &mut Vec<(Option<String>, String)>) {
+        for clause in wheres {
+            match clause {
+                Where::Group { wheres, .. } => related(state, wheres, model, found),
+                Where::Has { relation, wheres, .. } => {
+                    let Some(handle) = model.and_then(|model| (model.relation)(relation)) else { continue };
+                    let related_model = state.models.iter().find(|ops| ops.table == handle.table);
+                    found.push((related_model.and_then(|ops| ops.connection).map(str::to_owned), handle.table.to_owned()));
+                    related(state, wheres, related_model, found);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let connection = match model {
+        Some(model) => model.connection.map(str::to_owned),
+        None => spec.connection.clone(),
+    };
+    let mut tables = vec![(connection.clone(), spec.table.clone())];
+    tables.extend(spec.joins.iter().map(|join| (connection.clone(), split_alias(&join.table).0.to_owned())));
+    related(state, &spec.wheres, model, &mut tables);
+    for (connection, table) in tables {
+        state.ensure_tables(connection.as_deref(), &[table]).await;
+    }
+}
+
 pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::ModelOps>) -> Result<Compiled, HostError> {
     let has_wheres = !spec.wheres.is_empty();
     // A model's queries run on the model's connection, as its own `query()` would...
@@ -616,8 +647,9 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
     };
     let connection_name = state.connection_key(connection_name.as_deref());
     let table = state.with_schema(connection_name.as_deref(), |schema| {
+        // A table whose details couldn't be read skips the checks that need them...
         if let Some(table) = schema.table(&spec.table) {
-            return Ok(Some(table.clone()));
+            return Ok(table.loaded.then(|| table.clone()));
         }
         if schema.error.is_none() && !schema.tables.is_empty() {
             return Err(HostError::new(format!(
@@ -638,7 +670,7 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
     let mut columns = Columns::of(table.clone());
     for join in &spec.joins {
         let (name, alias) = split_alias(&join.table);
-        let info = state.with_schema(connection_name.as_deref(), |schema| schema.table(name).cloned());
+        let info = state.with_schema(connection_name.as_deref(), |schema| schema.table(name).filter(|table| table.loaded).cloned());
         columns.joined.push((alias.unwrap_or(name).to_owned(), info));
     }
     if let Some(selections) = &spec.select {
@@ -915,7 +947,9 @@ impl Context<'_> {
                     state: self.state,
                     columns: Columns::of(
                         self.state
-                            .with_schema(related_model.and_then(|model| model.connection), |schema| schema.table(handle.table).cloned()),
+                            .with_schema(related_model.and_then(|model| model.connection), |schema| {
+                            schema.table(handle.table).filter(|table| table.loaded).cloned()
+                        }),
                     ),
                     driver: self.driver,
                     model: related_model,

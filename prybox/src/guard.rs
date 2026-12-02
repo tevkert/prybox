@@ -201,25 +201,71 @@ fn sql_words(sql: &str) -> Vec<String> {
     words
 }
 
+tokio::task_local! {
+    /// Set while prybox itself runs a statement on a session transaction, such as
+    /// `SET TRANSACTION READ ONLY`, which the guard would otherwise refuse.
+    static INTERNAL: ();
+}
+
+/// Run `future` as prybox's own database work, which the guard lets through.
+#[cfg(feature = "database")]
+pub(crate) async fn internal<F: Future>(future: F) -> F::Output {
+    INTERNAL.scope((), future).await
+}
+
+#[cfg(feature = "database")]
+/// The statements that end or replace a transaction, which only prybox may run while it holds a
+/// session transaction.
+fn controls_transactions(first: &str) -> bool {
+    matches!(first, "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "END" | "ABORT")
+}
+
+#[cfg(feature = "database")]
+/// The statements MySQL and MariaDB commit the transaction before running, which a dry run
+/// couldn't roll back.
+fn commits_implicitly(first: &str) -> bool {
+    matches!(
+        first,
+        "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "LOCK" | "UNLOCK" | "GRANT" | "REVOKE" | "ANALYZE"
+            | "OPTIMIZE" | "REPAIR" | "FLUSH" | "INSTALL" | "UNINSTALL" | "CACHE" | "LOAD" | "RESET" | "PURGE"
+    )
+}
+
 /// Register the database guard on the application's database manager.
 #[cfg(feature = "database")]
 pub(crate) fn install_database_guard(manager: &laravel::db::DatabaseManager) {
     manager.before_executing(|query| {
         let Ok(scope) = SCOPE.try_with(Clone::clone) else { return Ok(()) };
-        if scope.mode == Mode::Normal || (query.read && is_read_only_sql(&query.sql)) {
+        if scope.mode == Mode::Normal || INTERNAL.try_with(|()| ()).is_ok() {
+            return Ok(());
+        }
+        let words = sql_words(&query.sql);
+        let first = words.first().map_or("", String::as_str);
+        // A `COMMIT` would end the session's transaction, and keep what it should roll back...
+        if controls_transactions(first) {
+            return Err(TransactionControl(query.sql.clone()).into());
+        }
+        if query.read && is_read_only_sql(&query.sql) {
             return Ok(());
         }
         if scope.mode == Mode::ReadOnly {
             return Err(ReadOnlyViolation(query.sql.clone()).into());
         }
+        if matches!(query.driver, laravel::db::Driver::MySql | laravel::db::Driver::MariaDb) && commits_implicitly(first) {
+            return Err(DryRunViolation { connection: query.connection.clone(), in_request: false, commits: Some(first.to_owned()) }.into());
+        }
         // A request to the app's own routes runs in a context of its own, outside the session's
         // transactions, so nothing would roll its writes back...
         if laravel::context::Context::current().is_some_and(|context| context.is_request()) {
-            return Err(DryRunViolation { connection: query.connection.clone(), in_request: true }.into());
+            return Err(DryRunViolation { connection: query.connection.clone(), in_request: true, commits: None }.into());
         }
         // A dry run writes only where a session transaction will roll the write back...
         let covered = scope.covered.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&query.connection);
-        if covered { Ok(()) } else { Err(DryRunViolation { connection: query.connection.clone(), in_request: false }.into()) }
+        if covered {
+            Ok(())
+        } else {
+            Err(DryRunViolation { connection: query.connection.clone(), in_request: false, commits: None }.into())
+        }
     });
 }
 
@@ -230,10 +276,19 @@ pub struct DryRunViolation {
     pub connection: String,
     /// Whether a request to the app's routes made the write.
     pub in_request: bool,
+    /// The statement, such as `ALTER`, that MySQL commits the transaction before running.
+    pub commits: Option<String>,
 }
 
 impl fmt::Display for DryRunViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(statement) = &self.commits {
+            return write!(
+                f,
+                "the dry run refused a {statement} statement: MySQL and MariaDB commit the transaction before running it, \
+                 so the dry run couldn't roll anything back"
+            );
+        }
         if self.in_request {
             return write!(
                 f,
@@ -264,6 +319,20 @@ impl fmt::Display for ReadOnlyViolation {
 }
 
 impl std::error::Error for ReadOnlyViolation {}
+
+/// A statement that would end or replace the session's transaction, which read-only and dry-run
+/// sessions hold to roll everything back.
+#[derive(Debug)]
+pub struct TransactionControl(pub String);
+
+impl fmt::Display for TransactionControl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sql: String = self.0.chars().take(60).collect();
+        write!(f, "`{sql}` would end the session's transaction; use db.transaction(async () => ..) instead")
+    }
+}
+
+impl std::error::Error for TransactionControl {}
 
 /// One evaluation, as the audit hook sees it.
 #[derive(Clone, Debug, serde::Serialize)]

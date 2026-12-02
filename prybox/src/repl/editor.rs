@@ -581,6 +581,7 @@ mod tests {
                 proxy: Some("Books".into()),
                 columns: vec![column("id", "integer"), column("title", "varchar")],
                 primary_key: vec!["id".into()],
+                loaded: true,
             }],
             models: vec![("Book".into(), "books".into())],
             factories: vec![("Book".into(), vec!["long".into(), "published".into()])],

@@ -103,12 +103,13 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         }),
         "db.columns" => {
             let table: String = args.get(0)?;
+            state.ensure_tables(named.as_deref(), std::slice::from_ref(&table)).await;
             state.with_schema(named.as_deref(), |schema| {
                 let info = schema.table(&table).ok_or_else(|| HostError::new(format!("no table named `{table}`")))?;
                 Ok(serde_json::to_value(&info.columns)?)
             })
         }
-        "db.driver" => Ok(json!(connection()?.driver_name())),
+        "db.driver" => Ok(json!(connection()?.driver().to_string())),
         "db.connections" => {
             let config = state.app.config();
             Ok(json!({ "default": config.database.default, "connections": config.database.connections.keys().collect::<Vec<_>>() }))

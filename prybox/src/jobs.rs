@@ -30,7 +30,15 @@ inventory::collect!(JobRegistration);
 pub fn restored<J: Job>(payload: Json, options: Option<DispatchOptions>) -> BoxFuture<'static, laravel::Result<Json>> {
     Box::pin(async move {
         let payload = if payload.is_null() { json!({}) } else { payload };
-        let job = <J as Queueable>::__restore(payload).await.map_err(|error| {
+        let retry = crate::exact::with_large_integers(&payload);
+        let restored = match <J as Queueable>::__restore(payload).await {
+            Err(error) => match retry {
+                Some(numbers) => <J as Queueable>::__restore(numbers).await.map_err(|_| error),
+                None => Err(error),
+            },
+            restored => restored,
+        };
+        let job = restored.map_err(|error| {
             let name = std::any::type_name::<J>().rsplit("::").next().unwrap_or(J::NAME);
             laravel::Error::msg(format!(
                 "the payload doesn't fit job `{name}`: {error:#}. Pass each field by name, and a model field as its key"

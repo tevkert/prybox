@@ -123,7 +123,8 @@ impl Default for PryboxConfig {
             audit_log: crate::guard::AuditLog::Auto,
             default_timeout: None,
             default_mode: Mode::Normal,
-            production_mode: None,
+            // Production starts read-only: `--write` (or `/write` in the REPL) opts in...
+            production_mode: Some(Mode::ReadOnly),
             history_file: None,
             memory_limit: crate::engine::Limits::default().memory,
             table_proxies: true,
@@ -288,7 +289,9 @@ impl PryboxBuilder {
         self
     }
 
-    /// The mode sessions start in when `APP_ENV` is `production`, such as `Mode::ReadOnly`.
+    /// The mode sessions start in when `APP_ENV` is `production`: `Mode::ReadOnly` unless you
+    /// choose another. A read-only start takes `--write` to allow writes, so a script or an agent
+    /// pointed at production can't change data by accident.
     pub fn production_mode(mut self, mode: Mode) -> Self {
         self.config.production_mode = Some(mode);
         self
@@ -362,7 +365,11 @@ mod tests {
         assert_eq!(config.starting_mode("local"), Mode::Normal);
 
         let config = Prybox::configure().default_mode(Mode::DryRun).build().config;
-        assert_eq!(config.starting_mode("production"), Mode::DryRun);
+        assert_eq!(config.starting_mode("local"), Mode::DryRun);
+        assert_eq!(config.starting_mode("production"), Mode::ReadOnly, "production starts read-only unless it's told otherwise");
+
+        let config = Prybox::configure().production_mode(Mode::Normal).build().config;
+        assert_eq!(config.starting_mode("production"), Mode::Normal);
     }
 
     #[test]

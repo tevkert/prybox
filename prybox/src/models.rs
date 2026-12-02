@@ -419,6 +419,11 @@ pub mod support {
                 M::KEY
             )));
         }
+        // A key too large for JavaScript arrives as its digits...
+        let key = match &key {
+            Json::String(text) => crate::exact::large_integer(text).unwrap_or(key),
+            _ => key,
+        };
         let found = M::__query().filter(laravel::db::col(M::KEY).eq(crate::convert::bind(&key))).first().await?;
         found.ok_or_else(|| laravel::Error::msg(format!("{function}(): no `{}` with {} {key}", M::NAME, M::KEY)))
     }
@@ -638,7 +643,7 @@ pub mod support {
 
     impl<T: DeserializeOwned> ParseDeserialize<T> for Parse<T> {
         fn parse(&self, model: &str, column: &str, value: Json) -> laravel::Result<T> {
-            serde_json::from_value(value)
+            crate::exact::deserialize(value)
                 .map_err(|error| laravel::Error::msg(format!("`{model}.{column}` doesn't take that value: {error}")))
         }
     }

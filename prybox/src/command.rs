@@ -59,6 +59,11 @@ pub struct PryArgs {
     /// Don't define a global query proxy per table, such as `Books`.
     #[arg(long)]
     pub no_proxies: bool,
+
+    /// With --json, show at most N items of each list in the result, and say what was cut, so a
+    /// large table doesn't flood the caller. 0 shows everything.
+    #[arg(long, value_name = "N", default_value_t = crate::headless::DEFAULT_MAX_ROWS)]
+    pub max_rows: usize,
 }
 
 /// The command, with a name chosen when it's registered.
@@ -172,7 +177,15 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
 
     match script {
         Script::Code { source, origin } => {
-            let options = crate::headless::Options { mode, timeout, json: args.json, origin, proxies: !args.no_proxies, includes };
+            let options = crate::headless::Options {
+                mode,
+                timeout,
+                json: args.json,
+                origin,
+                proxies: !args.no_proxies,
+                includes,
+                max_rows: args.max_rows,
+            };
             crate::headless::run(app, console, &source, options).await
         }
         Script::Interactive => {
