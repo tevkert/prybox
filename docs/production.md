@@ -160,7 +160,7 @@ Read-only and dry-run sessions open a rollback transaction, hardened as above, o
 - the connections the script names (`db.connection("reporting")`);
 - the connections the session used before.
 
-The database guard runs on every connection. A dry-run write on a connection without a session transaction is refused, never kept. That only happens when app code writes to a connection the session has never seen, or a script names one first inside `db.transaction(..)`. Using that connection before any `db.transaction(..)` covers it, and later runs in the session cover it from the start. A read-only session still reads such a connection, without the database's own read-only setting there; the guard refuses its writes.
+The database guard runs on every connection. A dry-run write on a connection without a session transaction is refused, never kept. That only happens when app code writes to a connection the session has never seen, or a script names one first inside `db.transaction(..)`. Using that connection before any `db.transaction(..)` covers it, and later runs in the session cover it from the start. Both modes still read such a connection, without the database's own read-only setting there; the guard refuses its writes.
 
 Requests to your routes run in a context of their own, outside the session's transactions. So read-only and dry-run sessions refuse a handler's database writes rather than roll them back. On a database with a single connection, such as in-memory SQLite, a read-only or dry-run session's transaction holds that connection, so the request waits for it.
 

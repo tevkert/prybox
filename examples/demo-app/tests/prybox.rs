@@ -1787,6 +1787,14 @@ async fn sessions_keep_their_transactions(app: Application) {
     assert_eq!(code, 0);
     assert_eq!(eval(&app, r#"await db.books.where("pages", 1).count()"#).await, json!(0));
 
+    // A caught failing statement leaves the rest of the script running, on PostgreSQL too, whose
+    // transaction one failure would otherwise abort...
+    for mode in ["--read-only", "--dry-run"] {
+        let script = r#"try { await db.query("select no_such_column from users") } catch (e) {} await db.users.count() >= 0"#;
+        let (code, report) = pry_json(&app, script, &[mode]).await;
+        assert_eq!((code, report["result"].clone()), (0, json!(true)), "{mode}: {report}");
+    }
+
     // The guard reads one statement at a time, so it refuses a second one that could commit...
     let (code, report) = pry_json(&app, r#"await db.books.where("title", "Dune").update({ pages: 999 }); await db.query("select 1 as n; commit")"#, &["--dry-run"]).await;
     assert_eq!(code, 3, "{report}");
@@ -2011,6 +2019,28 @@ fn serve_keeps_stricter_requests_in_their_own_session() {
     assert_eq!(code, 0);
     assert_eq!(lines[2]["result"], json!("undefined"), "the server's own session doesn't see it: {}", lines[2]);
     assert_eq!(lines[3]["result"], json!("read-only"), "{}", lines[3]);
+}
+
+#[test]
+fn dry_runs_roll_back_every_connection_inside_a_transaction() {
+    // With `reporting` in a file of its own, a pooled connection outside the session's
+    // transaction would keep what it wrote...
+    let reporting = std::env::temp_dir().join(format!("prybox-reporting-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&reporting);
+    let url = sqlite_url(&reporting);
+    let input = [
+        r#"{"id": 1, "code": "await db.connection(\"reporting\").execute(\"create table events (id integer primary key autoincrement, name text not null, created_at text not null, updated_at text not null)\"); 1"}"#,
+        r#"{"id": 2, "mode": "dry-run", "code": "await db.transaction(async () => { await Event.create({ name: \"model\" }); await db.connection(\"reporting\").transaction(async () => { await db.connection(\"reporting\").events.insert({ name: \"nested\" }) }) }); await Event.count()"}"#,
+        r#"{"id": 3, "mode": "read-only", "code": "await db.transaction(async () => await db.connection(\"reporting\").scalar(\"pragma query_only\"))"}"#,
+        r#"{"id": 4, "code": "await Event.count()"}"#,
+    ]
+    .join("\n");
+    let (lines, code) = run_binary("serve-connections", &["pry", "--serve", "--write"], &input, &[("REPORTING_DATABASE_URL", &url)]);
+    let _ = std::fs::remove_file(&reporting);
+    assert_eq!(code, 0);
+    assert_eq!(lines[2]["result"], json!(2), "the dry run sees its writes: {lines:#?}");
+    assert_eq!(lines[3]["result"], json!(1), "read-only holds inside db.transaction: {lines:#?}");
+    assert_eq!(lines[4]["result"], json!(0), "and both rolled back: {lines:#?}");
 }
 
 #[test]

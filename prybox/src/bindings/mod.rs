@@ -11,7 +11,7 @@ mod events;
 pub(crate) mod models;
 #[cfg(feature = "database")]
 mod pages;
-mod framework;
+pub(crate) mod framework;
 pub(crate) mod queue;
 mod requests;
 #[cfg(feature = "redis")]

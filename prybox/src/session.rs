@@ -110,13 +110,32 @@ pub(crate) struct State {
     pub unavailable: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
+/// Which of the open transactions a call runs in: the last root transaction the session opened,
+/// when it has one, since each root leads laravel to the innermost open savepoint on its own
+/// connection, and roots on other connections enclose it. With none, the script's own innermost.
+#[cfg(feature = "database")]
+pub(crate) const fn scope_index(open: usize, own: usize) -> Option<usize> {
+    if own > 0 {
+        Some(own - 1)
+    } else if open > 0 {
+        Some(open - 1)
+    } else {
+        None
+    }
+}
+
 impl State {
     /// The mode of the evaluation that is running.
     pub fn mode(&self) -> Mode {
         guard::current().unwrap_or(Mode::Normal)
     }
 
-    /// Run a database future inside the innermost open transaction, so it joins it.
+    /// Run a database future inside the open transactions, so it joins them: on each connection,
+    /// the innermost open level of its session transaction, or of the script's `db.transaction`.
+    ///
+    /// On PostgreSQL, one failed statement aborts the whole transaction, so in a read-only or
+    /// dry-run session a script that catches an error couldn't go on as it would in a normal run;
+    /// the future runs inside a savepoint there, rolled back when it fails.
     #[cfg(feature = "database")]
     pub async fn in_transaction<T, F>(&self, future: F) -> laravel::Result<T>
     where
@@ -124,13 +143,41 @@ impl State {
         T: Send,
     {
         let mut transactions = self.transactions.lock().await;
-        match transactions.last_mut() {
-            Some(transaction) => transaction.scope(async move |_| future.await).await,
-            None => {
-                drop(transactions);
-                future.await
-            }
-        }
+        let own = self.session_transactions.load(std::sync::atomic::Ordering::SeqCst);
+        let Some(index) = scope_index(transactions.len(), own) else {
+            drop(transactions);
+            return future.await;
+        };
+        // The session's PostgreSQL connections, which a failed statement would leave unusable...
+        let postgres: Vec<laravel::db::AnyConnection> = if own > 0 {
+            let covered = self.covered.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            covered
+                .iter()
+                .filter_map(|name| laravel::db::connection(name).ok())
+                .filter(|connection| matches!(connection.driver(), laravel::db::Driver::Postgres))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        transactions[index]
+            .scope(async move |_| {
+                let mut savepoints = Vec::new();
+                for connection in &postgres {
+                    if let Ok(savepoint) = guard::internal(connection.begin()).await {
+                        savepoints.push(savepoint);
+                    }
+                }
+                let result = future.await;
+                for savepoint in savepoints.into_iter().rev() {
+                    let _ = if result.is_ok() {
+                        guard::internal(savepoint.commit()).await
+                    } else {
+                        guard::internal(savepoint.rollback()).await
+                    };
+                }
+                result
+            })
+            .await
     }
 
     /// The connection a script names, or `None` for the default connection, under any name.
@@ -204,7 +251,8 @@ impl State {
                     }
                     // `SET LOCAL` ends with the transaction...
                     if let Some(millis) = millis {
-                        statements.push(format!("SET LOCAL statement_timeout = {millis}"));
+                        // ...as long as the server takes, which a longer timeout would make it refuse.
+                        statements.push(format!("SET LOCAL statement_timeout = {}", millis.min(i32::MAX as u128)));
                     }
                 }
                 Driver::Sqlite => {
@@ -217,7 +265,7 @@ impl State {
                     if let Some(millis) = millis {
                         let previous = transaction.query(AssertSqlSafe("SELECT @@SESSION.max_execution_time")).scalar::<u64>().await;
                         if let Ok(previous) = previous {
-                            statements.push(format!("SET SESSION max_execution_time = {millis}"));
+                            statements.push(format!("SET SESSION max_execution_time = {}", millis.min(u128::from(u32::MAX))));
                             teardown.push(format!("SET SESSION max_execution_time = {}", previous.unwrap_or(0)));
                         }
                     }
@@ -226,7 +274,7 @@ impl State {
                     if let Some(timeout) = timeout {
                         let previous = transaction.query(AssertSqlSafe("SELECT @@SESSION.max_statement_time")).scalar::<f64>().await;
                         if let Ok(previous) = previous {
-                            statements.push(format!("SET SESSION max_statement_time = {}", timeout.as_secs_f64()));
+                            statements.push(format!("SET SESSION max_statement_time = {}", timeout.as_secs_f64().min(31_536_000.0)));
                             teardown.push(format!("SET SESSION max_statement_time = {}", previous.unwrap_or(0.0)));
                         }
                     }
@@ -311,12 +359,10 @@ impl State {
         let mut transactions = self.transactions.lock().await;
         let own = self.session_transactions.load(std::sync::atomic::Ordering::SeqCst);
         if transactions.len() > own {
-            // A read-only run still reads there, and the guard refuses its writes either way...
-            if self.mode() == Mode::ReadOnly {
-                return Ok(());
-            }
-            self.known_connections.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone());
-            return Err(guard::DryRunViolation { connection: key, reason: guard::DryRunRefusal::Uncovered }.into());
+            // Too late for a session transaction there: the run still reads it, the guard refuses
+            // a dry run's writes to it, and later runs cover it from the start...
+            self.known_connections.lock().unwrap_or_else(PoisonError::into_inner).insert(key);
+            return Ok(());
         }
         self.covered.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone());
         let begun = match transactions.last_mut() {
@@ -631,8 +677,8 @@ impl Session {
     async fn begin_session_transaction(&self, source: &str) -> Result<(), String> {
         let connection = laravel::db::default_connection().map_err(|error| format!("{error:#}"))?;
         let name = connection.name().to_owned();
-        self.state.covered.lock().unwrap_or_else(PoisonError::into_inner).insert(name.clone());
         let mut transaction = connection.begin().await.map_err(|error| format!("{error:#}"))?;
+        self.state.covered.lock().unwrap_or_else(PoisonError::into_inner).insert(name.clone());
         self.state.harden(&mut transaction, 0).await;
         self.state.transactions.lock().await.push(transaction);
         self.state.session_transactions.store(1, std::sync::atomic::Ordering::SeqCst);
@@ -871,6 +917,12 @@ impl Session {
             self.state.schemas.write().unwrap_or_else(PoisonError::into_inner).clear();
         }
         self.install_globals().await
+    }
+
+    /// What `prybox.describe()` returns: the app, the mode, and what scripts can reach.
+    #[must_use]
+    pub fn describe(&self) -> Json {
+        crate::bindings::framework::describe(&self.state)
     }
 
     /// The prybox configuration.

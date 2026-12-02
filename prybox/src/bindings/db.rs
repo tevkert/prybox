@@ -73,9 +73,11 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         "db.begin" => {
             let connection = connection()?;
             let mut transactions = state.transactions.lock().await;
-            let transaction = match transactions.last_mut() {
-                // Beginning inside an open transaction's scope creates a savepoint...
-                Some(outer) => outer.scope(async |_| connection.begin().await).await,
+            let own = state.session_transactions.load(std::sync::atomic::Ordering::SeqCst);
+            // Beginning inside an open transaction's scope creates a savepoint, on the level that
+            // connection's queries run in...
+            let transaction = match crate::session::scope_index(transactions.len(), own) {
+                Some(index) => transactions[index].scope(async |_| connection.begin().await).await,
                 None => connection.begin().await,
             }
             .map_err(laravel_error)?;

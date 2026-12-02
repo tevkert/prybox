@@ -194,7 +194,7 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
         let source = std::fs::read_to_string(file)
             .map_err(|error| laravel::Error::msg(format!("can't read `{}`: {error}", file.display())))?;
         Script::Code { source, origin: "file" }
-    } else if std::io::stdin().is_terminal() && console.is_interactive() {
+    } else if std::io::stdin().is_terminal() && console.is_interactive() && !args.json {
         Script::Interactive
     } else if std::io::stdin().is_terminal() {
         let message = "Nothing to run: pass code with -e, a file, or pipe a script to stdin.";

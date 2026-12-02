@@ -144,10 +144,13 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
         if line.trim().is_empty() {
             continue;
         }
-        let request: Request = match serde_json::from_str(&line) {
+        // The id first, so an answer to a malformed request still says which one it was...
+        let value: Json = serde_json::from_str(&line).unwrap_or(Json::Null);
+        let request: Request = match serde_json::from_value(value.clone()) {
             Ok(request) => request,
             Err(error) => {
-                send(&failure(&Json::Null, "ProtocolError", format!("a request is one JSON object per line: {error}")));
+                let id = value.get("id").cloned().unwrap_or(Json::Null);
+                send(&failure(&id, "ProtocolError", format!("a request is one JSON object per line: {error}")));
                 continue;
             }
         };
@@ -188,15 +191,10 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
         }
         let session = sessions[slot].as_ref();
         match (op, session) {
+            // Read straight from the session, not through the script's scope, where it would
+            // overwrite `_` and run in a transaction...
             ("describe", Some(session)) => {
-                let evaluation = session.eval("await prybox.describe()").await;
-                let logs = std::mem::take(&mut *logs.lock().unwrap_or_else(PoisonError::into_inner));
-                let mut answer = serde_json::Map::new();
-                answer.insert("id".into(), id);
-                if let Json::Object(fields) = crate::headless::report(&evaluation, &logs, 0) {
-                    answer.extend(fields);
-                }
-                send(&Json::Object(answer));
+                send(&json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": session.describe(), "logs": [], "mode": mode }));
             }
             ("ping", _) => send(&json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": "pong" })),
             ("quit" | "exit", _) => {

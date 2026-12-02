@@ -39,21 +39,23 @@ pub(super) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
                 None => laravel::cache::store(&laravel::config().cache.default).map_err(laravel_error)?,
             };
             match name {
+                // The database store deletes an expired entry as it reads it, which read-only mode
+                // refuses: that entry is a miss either way...
                 "cache.get" => {
-                    let value: Option<Json> = state.in_transaction(repository.get(&key)).await.map_err(laravel_error)?;
+                    let value: Option<Json> = expired_as_miss(state.in_transaction(repository.get(&key)).await)?;
                     Ok(value.unwrap_or(Json::Null))
                 }
-                "cache.has" => Ok(Json::Bool(state.in_transaction(repository.has(&key)).await.map_err(laravel_error)?)),
+                "cache.has" => Ok(Json::Bool(expired_as_miss(state.in_transaction(repository.has(&key)).await)?)),
                 "cache.put" => {
                     guard::check(mode, Effect::External, &format!("cache.put(\"{key}\")"))?;
                     let value = args.raw(2);
                     let seconds: i64 = args.get_or(3, 3600)?;
-                    repository.put(&key, value, SignedDuration::from_secs(seconds)).await.map_err(laravel_error)?;
+                    state.in_transaction(repository.put(&key, value, SignedDuration::from_secs(seconds))).await.map_err(laravel_error)?;
                     Ok(Json::Bool(true))
                 }
                 _ => {
                     guard::check(mode, Effect::External, &format!("cache.forget(\"{key}\")"))?;
-                    Ok(Json::Bool(repository.forget(&key).await.map_err(laravel_error)?))
+                    Ok(Json::Bool(state.in_transaction(repository.forget(&key)).await.map_err(laravel_error)?))
                 }
             }
         }
@@ -409,7 +411,15 @@ fn models_json(state: &State) -> Json {
 
 /// Everything a script can reach in this app, in one object, for `prybox.describe()`,
 /// `--describe`, and an agent's first look: so it needn't make a call per kind of thing.
-fn describe(state: &State) -> Json {
+/// A cache read that read-only mode stopped from deleting an expired entry, as a miss.
+fn expired_as_miss<T: Default>(read: laravel::Result<T>) -> Result<T, HostError> {
+    match read {
+        Err(error) if error.downcast_ref::<guard::ReadOnlyViolation>().is_some() => Ok(T::default()),
+        read => read.map_err(laravel_error),
+    }
+}
+
+pub(crate) fn describe(state: &State) -> Json {
     let config = state.app.config();
     #[cfg(feature = "database")]
     let (tables, connections) = (

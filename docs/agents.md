@@ -71,7 +71,7 @@ A failure before the script runs, such as a file that can't be read, has `"phase
 
 Narrow the query (`where`, `limit`, `pluck`, `count`), page through it with `chunkById`, or pass `--max-rows N` (0 shows everything). The cut applies to every list in the result, nested ones too, and `path` says which.
 
-**Large integers stay exact.** JavaScript numbers hold integers exactly up to 2^53, so a 64-bit ID beyond that reaches scripts as a string of its digits, such as `"9007199254740993"`. It works anywhere an ID goes: `where`, `find`, a model argument, a job's field. Pass it back as it is. A field that takes text keeps such a string as text. One limit: a job, event, or notification payload holding the same large ID both in a number field and in free-form JSON gets it as a number in both, because Laravel's restore error doesn't say which field it rejected.
+**Large integers stay exact.** JavaScript numbers hold integers exactly up to 2^53, so a 64-bit ID beyond that reaches scripts as a string of its digits, such as `"9007199254740993"`. It works anywhere an ID goes: `where`, `find`, a model argument, a job's field. Pass it back as it is. A field that takes text keeps such a string as text. Two limits: a job, event, or notification payload holding the same large ID both in a number field and in free-form JSON gets it as a number in both; and a large number inside a JSON column comes back as a string too, so writing that JSON back as it is stores the string. Convert it with `Number(..)` only where the value fits, or write such columns with SQL.
 
 ## Discover the app: `--describe`
 
