@@ -41,6 +41,7 @@ With `--json`, stdout gets exactly one JSON object, whether the script succeeds 
 - **`logs`** holds what the script logged, as `{ "level", "message" }`, or `{ "level": "table", "rows", "columns" }` for `console.table`.
 - **`mode`** is the mode the script ran in, and **`durationMs`** how long it took.
 - **`warnings`** appears when prybox rolled back transactions the script left open.
+- **`effects`** appears after a dry run that recorded email, notifications, text messages, broadcasts, or HTTP requests instead of sending them: `{ "mail": [..], "notifications": [..], "sms": [..], "broadcasts": [..], "http": [{ "method", "url" }] }`. Check it before running the script for real. See [What a dry run records](production.md#what-a-dry-run-records).
 - **`truncated`** and **`hint`** appear when lists were cut. See [below](#long-results-and-large-integers).
 
 A failure before the script runs, such as a file that can't be read, has `"phase": "setup"` and the error name `SetupError`:

@@ -1536,8 +1536,9 @@ async fn notifications_send_or_queue_by_name(app: Application) {
     assert_eq!(code, 1);
     assert!(report["error"]["message"].as_str().unwrap().contains("doesn't notify a `Book`"), "{report}");
 
-    let (code, _) = pry_json(&app, r#"await notify(1, "ReadingReminder", { book: 1 })"#, &["--dry-run"]).await;
-    assert_eq!(code, 3, "sending mail can't be rolled back");
+    let (code, report) = pry_json(&app, r#"await notify(await User.first(), "ReadingReminder", { book: await Book.first() })"#, &["--dry-run"]).await;
+    assert_eq!(code, 0, "{report}");
+    assert!(report["effects"]["notifications"][0].as_str().unwrap().contains("ReadingReminder sent by mail to"), "recorded, not sent: {report}");
     let (code, report) = pry_json(&app, r#"await notify(await User.first(), "ReadingReminder", { book: await Book.first() }, { queue: true }); await db.scalar("select count(*) from jobs")"#, &["--dry-run"]).await;
     assert_eq!(
         (code, report["result"].clone()),
@@ -1839,6 +1840,38 @@ async fn sessions_read_table_details_as_scripts_use_them(app: Application) {
     assert!(session.schema().tables.iter().all(|table| table.loaded));
 }
 
+#[laravel::test(app = app::testing::create)]
+async fn dry_runs_record_what_would_leave_the_building(app: Application) {
+    seed(&app).await;
+    // A model hook emails the author, the script notifies and posts: all recorded, none sent...
+    let script = r#"
+        const dune = await Book.where("title", "Dune").first();
+        await notify(await User.first(), "ReadingReminder", { book: dune });
+        await dune.delete();
+        await http.post("https://hooks.example.test/books", { id: dune.id });
+        (await http.get("https://hooks.example.test/books")).status
+    "#;
+    let (code, report) = pry_json(&app, script, &["--dry-run"]).await;
+    assert_eq!((code, report["result"].clone()), (0, json!(200)), "an empty 200 stands in for the response: {report}");
+    let effects = &report["effects"];
+    assert!(effects["mail"][0].as_str().unwrap().contains("\"Dune was removed\""), "the hook's email: {report}");
+    assert!(effects["notifications"][0].as_str().unwrap().starts_with("app::notifications::ReadingReminder sent"), "{report}");
+    assert_eq!(
+        effects["http"],
+        json!([
+            { "method": "POST", "url": "https://hooks.example.test/books" },
+            { "method": "GET", "url": "https://hooks.example.test/books" },
+        ])
+    );
+    assert_eq!(eval(&app, r#"await Book.where("title", "Dune").count()"#).await, json!(1), "and the delete rolled back");
+
+    // Without a dry run there's nothing to report, and read-only still refuses sending...
+    let (_, report) = pry_json(&app, "1", &[]).await;
+    assert!(report.get("effects").is_none(), "{report}");
+    let (code, _) = pry_json(&app, r#"await http.post("https://hooks.example.test/books", {})"#, &["--read-only"]).await;
+    assert_eq!(code, 3);
+}
+
 // -------------------------------------------------------------------------------------------------
 // --serve: one session, many scripts, as JSON lines
 // -------------------------------------------------------------------------------------------------
@@ -2057,7 +2090,7 @@ async fn discover_leaves_out_what_the_build_cant_reach(app: Application) {
     assert_eq!(eval(&app, r#"await Catalog.tally(["a", "b"], "x")"#).await, json!(3), "parameters named like the glue's variables");
     // An app type named `Value` builds, and fails only when a script passes one...
     seed(&app).await;
-    let (code, report) = pry_json(&app, "await Catalog.rank(1, 1)", &[]).await;
+    let (code, report) = pry_json(&app, "await Catalog.rank(await Book.first(), 1)", &[]).await;
     assert_eq!(code, 1, "{report}");
     assert!(report["error"]["message"].as_str().unwrap().contains("doesn't implement serde's `Deserialize`"), "{report}");
     // ...and so does an async method whose future isn't `Send`.

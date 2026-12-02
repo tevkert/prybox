@@ -317,7 +317,7 @@ async fn http(mode: guard::Mode, args: Args) -> Result<Json, HostError> {
     let headers: Map<String, Json> = args.get_or(3, Map::new())?;
 
     if method != "GET" {
-        guard::check(mode, Effect::External, &format!("http.{}(\"{url}\")", method.to_lowercase()))?;
+        guard::check(mode, Effect::Recorded, &format!("http.{}(\"{url}\")", method.to_lowercase()))?;
     }
 
     let mut request = match method.as_str() {

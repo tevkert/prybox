@@ -34,6 +34,7 @@ mod command;
 #[cfg(feature = "database")]
 mod convert;
 mod debug_json;
+pub mod effects;
 mod exact;
 pub mod engine;
 mod events;
@@ -54,6 +55,7 @@ pub use builder::{Prybox, PryboxBuilder, PryboxConfig, PryboxServiceProvider, Re
 pub use command::{Pry, PryArgs};
 pub use engine::{EvalError, Output};
 pub use guard::{AuditEvent, AuditLog, AuditPhase, Mode};
+pub use effects::Effects;
 pub use session::{Evaluation, LogSink, Session, SessionOptions};
 
 /// Expose an async (or plain) function to scripts, as `reparseBook(1)` for `reparse_book`.

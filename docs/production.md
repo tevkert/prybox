@@ -24,7 +24,7 @@ This page covers what keeps a session from doing damage, and how to configure it
 A session runs in one of three modes. Choose one with `--read-only` (or `--ro`), `--dry-run`, or `--write`, or in the REPL with `/ro`, `/dry`, and `/write`.
 
 - **normal:** scripts may change anything.
-- **`--dry-run`:** database writes run, so the script sees their effect, and then roll back. Side effects a database transaction can't undo are refused.
+- **`--dry-run`:** database writes run, so the script sees their effect, and then roll back. Email, notifications, text messages, broadcasts, and HTTP requests are recorded and reported instead of sent, from the script and from app code it runs. Other side effects a database transaction can't undo are refused.
 - **`--read-only`:** database writes are refused, and so are prybox's own write operations. Each input runs in a transaction that rolls back.
 
 | | normal | `--dry-run` | `--read-only` |
@@ -32,8 +32,9 @@ A session runs in one of three modes. Choose one with `--read-only` (or `--ro`),
 | Database reads | ✓ | ✓ | ✓ |
 | Database writes (models, `db.<table>`, `db.execute`) | ✓ | run, then **rolled back** | **refused** |
 | `queue.dispatch` | ✓ | discarded by the rollback | refused |
-| Cache and storage writes, `http` writes, `queue.dispatchSync`, `artisan` | ✓ | refused | refused |
-| `events.dispatch`, `notify` (sent now) | ✓ | refused | refused |
+| `http` requests, `notify` (sent now), and email, notifications, text messages, broadcasts, and HTTP requests from app code | ✓ | **recorded**, not sent ([below](#what-a-dry-run-records)) | `http` writes and `notify` refused |
+| Cache and storage writes, `queue.dispatchSync`, `artisan` | ✓ | refused | refused |
+| `events.dispatch` | ✓ | refused | refused |
 | `notify(.., { queue: true })` | ✓ | discarded by the rollback | refused |
 | Your functions and methods, unless marked `read_only` | ✓ | refused | refused |
 | Functions and methods marked `read_only`, `.with_read_fn` | ✓ | ✓ (database writes rolled back) | ✓ (database writes refused) |
@@ -57,7 +58,7 @@ The database guard still refuses that code's database writes. Mark a function `r
 
 Nor can it see inside database functions. On PostgreSQL the read-only transaction stops the ones that write, but a function that acts outside the transaction, such as `dblink_exec(..)` or a file export, still acts. On MySQL and MariaDB, which can't make the transaction read-only, a stored function's writes are rolled back but its other effects aren't. A [read-only database user](#a-read-only-database-user) closes that gap.
 
-A dry run has the same gap for writes it allows: model writes roll back, but a model hook's side effects outside the database (and `at_dispatch` listeners) still happen.
+A dry run narrows that gap, but doesn't close it: it [records](#what-a-dry-run-records) email, notifications, text messages, broadcasts, and HTTP requests instead of sending them, but app code's other effects outside the database, such as a hook's storage or cache writes, still happen.
 
 ## A read-only database user
 
@@ -90,6 +91,23 @@ GRANT SELECT, SHOW VIEW ON app.* TO 'app_readonly'@'%';
 ```
 
 SQLite has no users. Open the file read-only instead: `DATABASE_URL='sqlite://storage/app.sqlite?mode=ro'`.
+
+## What a dry run records
+
+For each dry-run evaluation, prybox puts laravel-rust's own fakes in place of mail, notifications, SMS, broadcasting, and the HTTP client, and takes them away afterwards. Whatever the script, a model hook, or a listener sends goes to them instead of out, and the output reports it:
+
+```json
+{"v":1,"ok":true,"result":"done","logs":[],"mode":"dry-run","durationMs":9,
+ "effects":{"mail":["laravel::mail::message::Message sent via `log` to [ann@example.com]: \"Dune was removed\""],
+            "notifications":["app::notifications::ReadingReminder sent by mail to [ann@example.com]: \"Still reading Dune?\""],
+            "http":[{"method":"POST","url":"https://hooks.example.com/books"}]}}
+```
+
+Without `--json`, and in the REPL, the same lines follow the result. `effects` is left out when nothing was recorded.
+
+- **HTTP requests** get an empty `200` response, GETs too, so app code that reads an outside API sees no data during a dry run. Let specific URLs through with `.dry_run_http(["api.example.com/*"])`, for APIs that only read.
+- **Queued email and notifications** aren't listed: like queued jobs, they wait for a commit the dry run never makes, so nothing is queued.
+- **Storage, cache, and redis** aren't faked: a script's writes there are refused, but app code's still happen.
 
 ## Production starts read-only
 
@@ -186,6 +204,7 @@ providers.add(
         .on_audit(|event| { /* send it anywhere else */ })
         .history_file("/var/app/.prybox_history")     // the REPL's history
         .memory_limit(512 * 1024 * 1024)              // the JavaScript heap, 1 GiB by default
+        .dry_run_http(["internal-api.example.com/*"]) // URLs a dry run's HTTP requests still reach
         .build(),
 );
 ```

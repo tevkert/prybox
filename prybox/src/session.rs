@@ -414,6 +414,9 @@ pub struct Evaluation {
     pub mode: Mode,
     /// Database transactions the script left open, which the session rolled back.
     pub abandoned_transactions: usize,
+    /// In a dry run, the email, notifications, text messages, broadcasts, and HTTP requests it
+    /// recorded instead of sending.
+    pub effects: Option<crate::Effects>,
 }
 
 /// A scripting session for one application.
@@ -598,17 +601,19 @@ impl Session {
         {
             *self.state.timeout.lock().unwrap_or_else(PoisonError::into_inner) = settings.timeout;
         }
-        let (result, abandoned_transactions) = guard::scope(mode, Arc::clone(&self.state.covered), async {
+        let (result, abandoned_transactions, effects) = guard::scope(mode, Arc::clone(&self.state.covered), async {
             #[cfg(feature = "database")]
             if mode.rolls_back() {
                 if let Err(error) = self.begin_session_transaction(source).await {
-                    return (Err(EvalError::Thrown { name: "DatabaseError".into(), message: error, stack: None }), 0);
+                    return (Err(EvalError::Thrown { name: "DatabaseError".into(), message: error, stack: None }), 0, None);
                 }
             }
 
+            // A dry run records what would leave the building instead of sending it...
+            let recorder = (mode == Mode::DryRun).then(|| crate::effects::Recorder::start(&self.state.config.dry_run_http)).flatten();
             let result = self.engine.eval(source, &settings).await;
             let abandoned = self.finish_transactions().await;
-            (result, abandoned)
+            (result, abandoned, recorder.map(crate::effects::Recorder::finish))
         })
         .await;
 
@@ -616,7 +621,7 @@ impl Session {
         let error = result.as_ref().err().map(ToString::to_string);
         self.audit(AuditPhase::Finished, source, mode, Some(duration), error);
 
-        Evaluation { result, duration, mode, abandoned_transactions }
+        Evaluation { result, duration, mode, abandoned_transactions, effects }
     }
 
     /// Open the transactions that read-only and dry-run evaluations roll back, each hardened: on

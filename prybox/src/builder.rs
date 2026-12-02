@@ -109,6 +109,7 @@ pub struct PryboxConfig {
     pub(crate) production_mode: Option<Mode>,
     pub(crate) history_file: Option<PathBuf>,
     pub(crate) memory_limit: usize,
+    pub(crate) dry_run_http: Vec<String>,
 }
 
 impl Default for PryboxConfig {
@@ -126,6 +127,7 @@ impl Default for PryboxConfig {
             production_mode: Some(Mode::ReadOnly),
             history_file: None,
             memory_limit: crate::engine::Limits::default().memory,
+            dry_run_http: Vec::new(),
         }
     }
 }
@@ -291,6 +293,14 @@ impl PryboxBuilder {
     /// pointed at production can't change data by accident.
     pub fn production_mode(mut self, mode: Mode) -> Self {
         self.config.production_mode = Some(mode);
+        self
+    }
+
+    /// URLs a dry run's HTTP requests may still reach, such as a read-only internal API, as
+    /// patterns like `api.example.com/*`. A dry run records every other request and answers it
+    /// with an empty `200`.
+    pub fn dry_run_http<S: Into<String>>(mut self, patterns: impl IntoIterator<Item = S>) -> Self {
+        self.config.dry_run_http.extend(patterns.into_iter().map(Into::into));
         self
     }
 

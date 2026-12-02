@@ -73,6 +73,8 @@ pub enum Effect {
     /// Pushes a job onto the queue. Inside a transaction, the queue holds the job until the
     /// commit, so a dry run's rollback discards it.
     QueuePush,
+    /// Sends email, a notification, or an HTTP request, which a dry run records instead.
+    Recorded,
 }
 
 /// Refuse `effect` in `mode`, describing `action` in the error.
@@ -82,7 +84,7 @@ pub enum Effect {
 /// Returns a `ReadOnlyError` or `DryRunError` that the script sees as a thrown error.
 pub fn check(mode: Mode, effect: Effect, action: &str) -> Result<(), HostError> {
     match (mode, effect) {
-        (Mode::Normal, _) | (_, Effect::Read) | (Mode::DryRun, Effect::DatabaseWrite) => Ok(()),
+        (Mode::Normal, _) | (_, Effect::Read) | (Mode::DryRun, Effect::DatabaseWrite | Effect::Recorded) => Ok(()),
         // The rollback transaction holds a queued job until the commit that never comes, so a dry
         // run may queue only with the database feature...
         (Mode::DryRun, Effect::QueuePush) if cfg!(feature = "database") => Ok(()),

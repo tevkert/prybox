@@ -48,9 +48,15 @@ impl Hooks for Book {
         Ok(())
     }
 
-    /// A locked book can't be deleted.
+    /// A locked book can't be deleted, and its author hears about any other: an effect outside
+    /// the database, which a dry run records instead of sending.
     async fn deleting(&self) -> laravel::Result<()> {
-        laravel::abort_if(self.title == "LOCKED", 409)
+        laravel::abort_if(self.title == "LOCKED", 409)?;
+        if let Some(author) = User::query().find(self.user_id).await? {
+            let notice = laravel::mail::Message::new().subject(format!("{} was removed", self.title)).text("Your book is no longer listed.");
+            laravel::mail::to(author.email.as_str()).send(notice).await?;
+        }
+        Ok(())
     }
 }
 

@@ -82,7 +82,7 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
             let (effect, action) = if queue {
                 (Effect::QueuePush, format!("queueing the `{notification}` notification"))
             } else {
-                (Effect::External, format!("sending the `{notification}` notification (queue it with {{ queue: true }})"))
+                (Effect::Recorded, format!("sending the `{notification}` notification"))
             };
             guard::check(state.mode(), effect, &action)?;
             let keys = recipients.into_iter().map(|recipient| recipient.key).collect();

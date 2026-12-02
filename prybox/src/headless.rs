@@ -175,6 +175,12 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
     if evaluation.abandoned_transactions > 0 {
         console.warn(format!("Rolled back {} transaction(s) the script left open.", evaluation.abandoned_transactions));
     }
+    if let Some(effects) = evaluation.effects.as_ref().filter(|effects| !effects.is_empty()) {
+        console.warn("The dry run recorded these instead of sending them:");
+        for line in effects.lines() {
+            console.warn(format!("  {line}"));
+        }
+    }
 
     match &evaluation.result {
         Ok(result) => {
@@ -226,6 +232,9 @@ pub(crate) fn report(evaluation: &Evaluation, logs: &[(LogLevel, String)], max_r
     report["durationMs"] = json!(duration_ms);
     if evaluation.abandoned_transactions > 0 {
         report["warnings"] = json!([format!("rolled back {} transaction(s) the script left open", evaluation.abandoned_transactions)]);
+    }
+    if let Some(effects) = evaluation.effects.as_ref().filter(|effects| !effects.is_empty()) {
+        report["effects"] = json!(effects);
     }
     report
 }

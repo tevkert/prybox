@@ -25,7 +25,9 @@ cargo pry -e '<code>' --json --read-only --timeout 30
 - Always pass `--read-only` unless the user asked you to change data. It refuses database writes
   and prybox's own write operations, and rolls each run back. It can't stop app code from calling
   outside services: a route handler or a function marked read-only may still send mail.
-  Use `--dry-run` to preview a write: database writes run, then roll back.
+  Use `--dry-run` to preview a write: database writes run, then roll back, and email,
+  notifications, and HTTP requests are recorded instead of sent. Read the envelope's `effects`
+  to see what the real run would send.
 - `--json` prints exactly one JSON object on stdout, success or failure:
   `{"v": 1, "ok": true, "result": ..., "logs": [...]}` or `{"v": 1, "ok": false, "error": {"name", "message", "stack"}}`.
   A failure before the script runs has `"phase": "setup"`.

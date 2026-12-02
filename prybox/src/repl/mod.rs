@@ -149,6 +149,12 @@ async fn evaluate(session: &Session, state: &mut ReplState, source: &str) {
             palette::WARNING.paint(format!("Rolled back {} transaction(s) the input left open.", evaluation.abandoned_transactions))
         );
     }
+    if let Some(effects) = evaluation.effects.as_ref().filter(|effects| !effects.is_empty()) {
+        eprintln!("{}", palette::WARNING.paint("The dry run recorded these instead of sending them:"));
+        for line in effects.lines() {
+            eprintln!("{}", palette::MUTED.paint(format!("  {line}")));
+        }
+    }
     if evaluation.duration >= Duration::from_millis(250) {
         println!("{}", palette::MUTED.paint(format!("({:.2}s)", evaluation.duration.as_secs_f64())));
     }
