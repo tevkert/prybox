@@ -37,6 +37,11 @@ async fn eval(app: &Application, script: &str) -> Json {
     report["result"].clone()
 }
 
+/// A SQLite URL for a database file, with forward slashes, which Windows paths need.
+fn sqlite_url(file: &std::path::Path) -> String {
+    format!("sqlite://{}?mode=rwc", file.display().to_string().replace('\\', "/"))
+}
+
 async fn seed(app: &Application) {
     eval(
         app,
@@ -1426,7 +1431,7 @@ async fn requests_reach_the_apps_routes_in_process(app: Application) {
 async fn app_on_a_database_file(name: &str) -> Application {
     let file = std::env::temp_dir().join(format!("prybox-{name}-{}.sqlite", std::process::id()));
     let _ = std::fs::remove_file(&file);
-    let url = format!("sqlite://{}?mode=rwc", file.display());
+    let url = sqlite_url(&file);
     let app = app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
@@ -1657,7 +1662,7 @@ async fn config_shows_every_section_without_secrets(app: Application) {
 async fn production_starts_read_only() {
     let file = std::env::temp_dir().join(format!("prybox-production-{}.sqlite", std::process::id()));
     let _ = std::fs::remove_file(&file);
-    let url = format!("sqlite://{}?mode=rwc", file.display());
+    let url = sqlite_url(&file);
     let app = app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
@@ -1819,7 +1824,7 @@ fn run_binary(name: &str, args: &[&str], input: &str, envs: &[(&str, &str)]) -> 
 
     let file = std::env::temp_dir().join(format!("prybox-bin-{name}-{}.sqlite", std::process::id()));
     let _ = std::fs::remove_file(&file);
-    let url = format!("sqlite://{}?mode=rwc", file.display());
+    let url = sqlite_url(&file);
     let binary = env!("CARGO_BIN_EXE_demo-app");
     let command = |args: &[&str]| {
         let mut command = Command::new(binary);

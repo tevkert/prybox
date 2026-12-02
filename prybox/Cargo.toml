@@ -24,7 +24,9 @@ s3 = ["laravel-rust/s3"]
 prybox-macros = { path = "../prybox-macros", version = "0.1.0" }
 inventory = "0.3"
 tracing = "0.1"
-laravel-rust = { version = "0.1.4", default-features = false }
+# prybox uses a few laravel-rust internals (see docs/laravel-rust-0.1.4-audit.md), so it names
+# the versions it was tested with; each release widens the range after testing the next one.
+laravel-rust = { version = ">=0.1.4, <0.1.5", default-features = false }
 rquickjs = { version = "0.15", features = ["futures", "parallel"] }
 reedline = "0.53"
 nu-ansi-term = "0.50"
