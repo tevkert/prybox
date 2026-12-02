@@ -875,7 +875,7 @@ async fn services_macro_finds_container_services(app: Application) {
     seed(&app).await;
     assert_eq!(
         eval(&app, "Object.keys(Catalog)").await,
-        json!(["check", "loanCount", "options", "rank", "sameAuthor", "search", "searches"]),
+        json!(["check", "loanCount", "options", "rank", "sameAuthor", "search", "searches", "tally"]),
         "pub &self methods scripts can call; not &mut self, pub(crate), skip, or parameters serde can't read \
          (`rank` takes the catalog's own `Value`, which only looks like one)"
     );
@@ -1940,6 +1940,28 @@ fn serve_keeps_stricter_requests_in_their_own_session() {
 }
 
 #[test]
+fn serve_answers_every_request_after_a_failed_reset() {
+    // The include fails once a user exists, so the reset after the insert fails...
+    let include = std::env::temp_dir().join(format!("prybox-reset-{}.js", std::process::id()));
+    std::fs::write(&include, r#"if (await db.users.count() > 0) throw new Error("not empty")"#).unwrap();
+    let input = [
+        r#"{"id": 1, "code": "await User.create({ name: \"x\", email: \"x@example.com\", password: \"x\" }); 1"}"#,
+        r#"{"id": 2, "op": "reset"}"#,
+        r#"{"id": 3, "op": "describe"}"#,
+        r#"{"id": 4, "code": "1"}"#,
+        r#"{"id": 5, "op": "ping"}"#,
+    ]
+    .join("\n");
+    let (lines, code) = run_binary("serve-reset", &["pry", "--serve", "--write", "-i", include.to_str().unwrap()], &input, &[]);
+    let _ = std::fs::remove_file(&include);
+    assert_eq!(code, 0);
+    let ids: Vec<Json> = lines[1..].iter().map(|line| line["id"].clone()).collect();
+    assert_eq!(ids, [json!(1), json!(2), json!(3), json!(4), json!(5)], "one answer per request: {lines:#?}");
+    assert_eq!((lines[2]["ok"].clone(), lines[3]["ok"].clone(), lines[4]["ok"].clone()), (json!(false), json!(false), json!(false)));
+    assert_eq!(lines[5]["result"], json!("pong"));
+}
+
+#[test]
 fn machine_output_reports_setup_failures_on_stdout() {
     let (lines, code) = run_binary("serve-missing", &["pry", "--serve", "-i", "/nonexistent/prybox.js"], "", &[]);
     assert_eq!(code, 1);
@@ -2003,6 +2025,7 @@ async fn discover_leaves_out_what_the_build_cant_reach(app: Application) {
     let user = eval(&app, r#"(await prybox.describe()).models.find(m => m.name === "User")"#).await;
     let scopes = user["scopes"].as_array().unwrap();
     assert!(scopes.contains(&json!("admins")) && !scopes.iter().any(|scope| scope.as_str().unwrap().starts_with("testing")), "a cfg(test) scope: {user}");
+    assert_eq!(eval(&app, r#"await Catalog.tally(["a", "b"], "x")"#).await, json!(3), "parameters named like the glue's variables");
     // An app type named `Value` builds, and fails only when a script passes one...
     let (code, report) = pry_json(&app, "await Catalog.rank(1)", &[]).await;
     assert_eq!(code, 1, "{report}");

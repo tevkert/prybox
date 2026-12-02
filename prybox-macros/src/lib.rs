@@ -1224,11 +1224,11 @@ fn discovered_params(
     for (position, input) in signature.inputs.iter().enumerate() {
         let FnArg::Typed(typed) = input else { continue };
         let (binding, param_name) = match &*typed.pat {
-            Pat::Ident(pat) => (format_ident!("__{}", pat.ident.unraw().to_string()), pat.ident.unraw().to_string()),
-            _ => (format_ident!("__argument_{}", position), format!("argument {}", position + 1)),
+            Pat::Ident(pat) => (format_ident!("__prybox_argument_{}", position), pat.ident.unraw().to_string()),
+            _ => (format_ident!("__prybox_argument_{}", position), format!("argument {}", position + 1)),
         };
         let ty = &*typed.ty;
-        let witness = format_ident!("{}_type", binding);
+        let witness = format_ident!("__prybox_type_{}", position);
         tie_arguments.push(if deserializable(ty, crate_types) && !marked && !is_model_type(ty, models) {
             quote!(#witness.value())
         } else {
@@ -1711,10 +1711,7 @@ fn expose_signature(signature: &syn::Signature, target: Target<'_>, script_name:
                 ));
             }
         };
-        let binding = match &*typed.pat {
-            Pat::Ident(pat) => format_ident!("__{}", pat.ident.unraw().to_string()),
-            _ => format_ident!("__argument_{}", position),
-        };
+        let binding = format_ident!("__prybox_argument_{}", position);
         let param_name = match &*typed.pat {
             Pat::Ident(pat) => pat.ident.unraw().to_string(),
             _ => format!("argument {}", position + 1),

@@ -139,12 +139,18 @@ pub fn current() -> Option<Mode> {
 #[must_use]
 pub fn is_read_only_sql(sql: &str) -> bool {
     let readings = readings(sql, &ALL_DIALECTS);
-    !is_several_statements(&readings) && readings.iter().all(|words| reads_only(sql, words))
+    !is_several_statements(&readings) && readings.iter().all(|tokens| reads_only(tokens))
+}
+
+/// Whether a token is a word, not punctuation such as `;` or `(`.
+fn is_word(token: &str) -> bool {
+    token.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_')
 }
 
 /// Whether one reading of a single statement only reads.
-fn reads_only(sql: &str, words: &[String]) -> bool {
-    let words: Vec<&str> = words.iter().map(String::as_str).filter(|word| *word != ";").collect();
+fn reads_only(tokens: &[String]) -> bool {
+    let tokens: Vec<&str> = tokens.iter().map(String::as_str).filter(|token| *token != ";").collect();
+    let words: Vec<&str> = tokens.iter().copied().filter(|token| is_word(token)).collect();
     let Some(first) = words.first() else { return true };
     let mentions_write = || {
         words.iter().any(|word| {
@@ -160,7 +166,7 @@ fn reads_only(sql: &str, words: &[String]) -> bool {
         "SELECT" | "WITH" | "VALUES" | "TABLE" => !mentions_write(),
         "EXPLAIN" => !words.contains(&"ANALYZE") || !mentions_write(),
         "SHOW" | "DESCRIBE" | "DESC" => true,
-        "PRAGMA" => pragma_reads(sql, &words),
+        "PRAGMA" => pragma_reads(&tokens),
         _ => false,
     }
 }
@@ -168,23 +174,25 @@ fn reads_only(sql: &str, words: &[String]) -> bool {
 /// Whether a SQLite `PRAGMA` only reads. A pragma with an argument, `PRAGMA name = value` or
 /// `PRAGMA name(value)`, sets the value, except for the pragmas that take a table or index to
 /// report on. A few without an argument act, such as `PRAGMA optimize`.
-fn pragma_reads(sql: &str, words: &[&str]) -> bool {
+fn pragma_reads(tokens: &[&str]) -> bool {
     const REPORTS: &[&str] = &[
         "TABLE_INFO", "TABLE_XINFO", "TABLE_LIST", "INDEX_INFO", "INDEX_XINFO", "INDEX_LIST",
         "FOREIGN_KEY_LIST", "FOREIGN_KEY_CHECK", "INTEGRITY_CHECK", "QUICK_CHECK",
     ];
     const ACTS: &[&str] = &["OPTIMIZE", "WAL_CHECKPOINT", "SHRINK_MEMORY", "INCREMENTAL_VACUUM"];
-    if sql.contains('=') {
+    // `PRAGMA name` or `PRAGMA schema.name`, then nothing, `(..)`, or `= ..`...
+    let (name, rest) = match tokens {
+        [_, _, ".", name, rest @ ..] => (*name, rest),
+        [_, name, rest @ ..] => (*name, rest),
+        _ => return false,
+    };
+    if !is_word(name) {
         return false;
     }
-    // `PRAGMA name` or `PRAGMA schema.name`...
-    let head = sql.split('(').next().unwrap_or(sql);
-    let name = if head.contains('.') { words.get(2) } else { words.get(1) };
-    let Some(name) = name.copied() else { return false };
-    if sql.contains('(') {
-        REPORTS.contains(&name)
-    } else {
-        !ACTS.contains(&name)
+    match rest {
+        [] => !ACTS.contains(&name),
+        ["(", arguments @ .., ")"] => REPORTS.contains(&name) && arguments.iter().all(|token| is_word(token)),
+        _ => false,
     }
 }
 
@@ -228,11 +236,11 @@ fn readings(sql: &str, dialects: &[Dialect]) -> Vec<Vec<String>> {
 
 /// Whether any reading holds more than one statement.
 fn is_several_statements(readings: &[Vec<String>]) -> bool {
-    readings.iter().any(|words| words.iter().position(|word| word == ";").is_some_and(|end| words[end..].iter().any(|word| word != ";")))
+    readings.iter().any(|tokens| tokens.iter().position(|token| token == ";").is_some_and(|end| tokens[end..].iter().any(|token| is_word(token))))
 }
 
-/// The SQL's words, and each `;`, outside strings, quoted identifiers, and comments, upper-cased,
-/// as `dialect` reads them.
+/// The SQL's words, upper-cased, and its `;`, `.`, `(`, `)`, and `=`, outside strings, quoted
+/// identifiers, and comments, as `dialect` reads them.
 fn scan(sql: &str, dialect: Dialect) -> Vec<String> {
     let chars: Vec<char> = sql.chars().collect();
     let at = |index: usize| chars.get(index).copied();
@@ -322,9 +330,9 @@ fn scan(sql: &str, dialect: Dialect) -> Vec<String> {
                 }
             }
             c if c.is_alphanumeric() || c == '_' => word.push(c),
-            ';' => {
+            ';' | '.' | '(' | ')' | '=' => {
                 flush(&mut word, &mut words);
-                words.push(";".into());
+                words.push(c.into());
             }
             _ => flush(&mut word, &mut words),
         }
@@ -367,7 +375,7 @@ fn commits_implicitly(first: &str) -> bool {
 /// The statements whose effect a rollback doesn't undo: SQLite's settings and attached files, and
 /// MySQL's server-wide settings.
 fn survives_rollback(words: &[String]) -> bool {
-    let first = words.iter().find(|word| *word != ";").map_or("", String::as_str);
+    let first = words.iter().find(|word| is_word(word)).map_or("", String::as_str);
     match first {
         "PRAGMA" | "ATTACH" | "DETACH" | "VACUUM" => true,
         "SET" => words.iter().any(|word| matches!(word.as_str(), "GLOBAL" | "PERSIST" | "PERSIST_ONLY")),
@@ -389,12 +397,12 @@ pub(crate) fn install_database_guard(manager: &laravel::db::DatabaseManager) {
         if is_several_statements(&readings) {
             return Err(MultipleStatements(query.sql.clone()).into());
         }
-        let firsts: Vec<&str> = readings.iter().filter_map(|words| words.iter().find(|word| *word != ";")).map(String::as_str).collect();
+        let firsts: Vec<&str> = readings.iter().filter_map(|tokens| tokens.iter().find(|token| is_word(token))).map(String::as_str).collect();
         // A `COMMIT` would end the session's transaction, and keep what it should roll back...
         if firsts.iter().any(|first| controls_transactions(first)) {
             return Err(TransactionControl(query.sql.clone()).into());
         }
-        if query.read && readings.iter().all(|words| reads_only(&query.sql, words)) {
+        if query.read && readings.iter().all(|tokens| reads_only(tokens)) {
             return Ok(());
         }
         if scope.mode == Mode::ReadOnly {
@@ -406,7 +414,7 @@ pub(crate) fn install_database_guard(manager: &laravel::db::DatabaseManager) {
             return Err(refused(DryRunRefusal::CommitsImplicitly((*first).to_owned())).into());
         }
         if let Some(words) = readings.iter().find(|words| survives_rollback(words)) {
-            let first = words.iter().find(|word| *word != ";").cloned().unwrap_or_default();
+            let first = words.iter().find(|word| is_word(word)).cloned().unwrap_or_default();
             return Err(refused(DryRunRefusal::SurvivesRollback(first)).into());
         }
         // A request to the app's own routes runs in a context of its own, outside the session's
@@ -724,6 +732,11 @@ mod tests {
         assert!(!is_read_only_sql("PRAGMA main.user_version(7)"));
         assert!(!is_read_only_sql("PRAGMA optimize"));
         assert!(!is_read_only_sql("PRAGMA wal_checkpoint(TRUNCATE)"));
+        // The name is the token after PRAGMA, whatever a comment holds...
+        assert!(!is_read_only_sql("PRAGMA query_only /*.*/ (table_info)"));
+        assert!(!is_read_only_sql("PRAGMA \"query_only\"(0)"));
+        assert!(!is_read_only_sql("PRAGMA table_info(books) = 1"));
+        assert!(is_read_only_sql("PRAGMA table_info('a=b')"));
     }
 
     #[test]

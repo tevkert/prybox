@@ -153,9 +153,40 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
         };
         let id = request.id.clone();
         let op = request.op.as_deref().unwrap_or(if request.code.is_some() { "eval" } else { "" });
-        match op {
-            "describe" => {
-                let Some(session) = &sessions[base] else { continue };
+        // The session a request runs in, started now if a reset failed or the mode is new...
+        let mode = match (op, request.mode.as_deref().map(|text| (text, parse_mode(text)))) {
+            ("eval", Some((text, None))) => {
+                send(&failure(&id, "ProtocolError", format!("unknown mode `{text}`: use read-only or dry-run")));
+                continue;
+            }
+            ("eval", Some((_, Some(mode)))) if strictness(mode) < strictness(options.mode) => {
+                send(&failure(
+                    &id,
+                    "ReadOnlyError",
+                    format!(
+                        "this server started in {} mode, and a request can't loosen it; start it with --write to allow writes",
+                        options.mode.label()
+                    ),
+                ));
+                continue;
+            }
+            ("eval", Some((_, Some(mode)))) => mode,
+            _ => options.mode,
+        };
+        let slot = usize::from(strictness(mode));
+        if matches!(op, "eval" | "describe") && sessions[slot].is_none() {
+            match start(mode).await {
+                Ok(session) => sessions[slot] = Some(session),
+                Err(message) => {
+                    logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                    send(&failure(&id, "Error", message));
+                    continue;
+                }
+            }
+        }
+        let session = sessions[slot].as_ref();
+        match (op, session) {
+            ("describe", Some(session)) => {
                 let evaluation = session.eval("await prybox.describe()").await;
                 let logs = std::mem::take(&mut *logs.lock().unwrap_or_else(PoisonError::into_inner));
                 let mut answer = serde_json::Map::new();
@@ -165,13 +196,13 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
                 }
                 send(&Json::Object(answer));
             }
-            "ping" => send(&json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": "pong" })),
-            "quit" | "exit" => {
+            ("ping", _) => send(&json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": "pong" })),
+            ("quit" | "exit", _) => {
                 send(&json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": null }));
                 break;
             }
             // Fresh sessions: no variables, the schema read again...
-            "reset" => {
+            ("reset", _) => {
                 sessions = [None, None, None];
                 let started = start(options.mode).await;
                 logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -183,47 +214,16 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
                     Err(message) => failure(&id, "Error", message),
                 });
             }
-            "eval" => {
+            ("eval", Some(session)) => {
                 let Some(code) = request.code else {
                     send(&failure(&id, "ProtocolError", "an eval request needs `code`"));
                     continue;
-                };
-                let mode = match request.mode.as_deref().map(|text| (text, parse_mode(text))) {
-                    None => options.mode,
-                    Some((text, None)) => {
-                        send(&failure(&id, "ProtocolError", format!("unknown mode `{text}`: use read-only or dry-run")));
-                        continue;
-                    }
-                    Some((_, Some(mode))) if strictness(mode) < strictness(options.mode) => {
-                        send(&failure(
-                            &id,
-                            "ReadOnlyError",
-                            format!(
-                                "this server started in {} mode, and a request can't loosen it; start it with --write to allow writes",
-                                options.mode.label()
-                            ),
-                        ));
-                        continue;
-                    }
-                    Some((_, Some(mode))) => mode,
                 };
                 let timeout = match request.timeout {
                     Some(seconds) if seconds > 0.0 => Some(Duration::from_secs_f64(seconds)),
                     Some(_) => None,
                     None => options.timeout,
                 };
-                let slot = usize::from(strictness(mode));
-                if sessions[slot].is_none() {
-                    match start(mode).await {
-                        Ok(session) => sessions[slot] = Some(session),
-                        Err(message) => {
-                            logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
-                            send(&failure(&id, "Error", message));
-                            continue;
-                        }
-                    }
-                }
-                let Some(session) = &sessions[slot] else { continue };
                 session.set_timeout(timeout);
                 let evaluation = session.eval(&code).await;
                 session.set_timeout(options.timeout);
@@ -238,7 +238,7 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
                 }
                 send(&Json::Object(answer));
             }
-            other => send(&failure(&id, "ProtocolError", format!("unknown op `{other}`: use eval, describe, reset, ping, or quit"))),
+            (other, _) => send(&failure(&id, "ProtocolError", format!("unknown op `{other}`: use eval, describe, reset, ping, or quit"))),
         }
     }
     Ok(0)

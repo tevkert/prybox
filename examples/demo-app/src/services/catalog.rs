@@ -26,6 +26,12 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// How many terms there are, counting the optional ones. Its parameters share names with the
+    /// generated glue's own variables, which mustn't clash.
+    pub fn tally(&self, args: Vec<String>, app: Option<String>, service: Option<String>) -> usize {
+        args.len() + usize::from(app.is_some()) + usize::from(service.is_some())
+    }
+
     /// A rank for `value`.
     pub fn rank(&self, value: Value) -> u64 {
         value.0
