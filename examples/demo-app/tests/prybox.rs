@@ -46,12 +46,12 @@ async fn seed(app: &Application) {
     eval(
         app,
         r#"
-        const taylor = await User.create({ name: "Taylor", email: "taylor@example.com", password: "secret" });
-        const abigail = await User.create({ name: "Abigail", email: "abigail@example.com", password: "secret", is_admin: true });
+        const sam = await User.create({ name: "Sam", email: "sam@example.com", password: "secret" });
+        const mia = await User.create({ name: "Mia", email: "mia@example.com", password: "secret", is_admin: true });
         await db.books.insert([
-            { user_id: taylor.id, title: "Dune", pages: 412, isbn: "978-0441013593" },
-            { user_id: taylor.id, title: "Emma", pages: 300 },
-            { user_id: abigail.id, title: "Ulysses", pages: 730 },
+            { user_id: sam.id, title: "Dune", pages: 412, isbn: "978-0441013593" },
+            { user_id: sam.id, title: "Emma", pages: 300 },
+            { user_id: mia.id, title: "Ulysses", pages: 730 },
         ]);
         "#,
     )
@@ -752,14 +752,14 @@ async fn model_writes_run_hooks(app: Application) {
 async fn model_queries_load_relations(app: Application) {
     seed(&app).await;
     let book = eval(&app, r#"await Book.where("title", "Ulysses").with("user").first()"#).await;
-    assert_eq!(book["user"]["name"], json!("Abigail"));
+    assert_eq!(book["user"]["name"], json!("Mia"));
 
-    let taylor = eval(&app, r#"await User.with("books").where("name", "Taylor").first()"#).await;
-    let titles: Vec<&str> = taylor["books"].as_array().unwrap().iter().map(|b| b["title"].as_str().unwrap()).collect();
+    let sam = eval(&app, r#"await User.with("books").where("name", "Sam").first()"#).await;
+    let titles: Vec<&str> = sam["books"].as_array().unwrap().iter().map(|b| b["title"].as_str().unwrap()).collect();
     assert_eq!(titles.len(), 2);
     assert!(titles.contains(&"Dune") && titles.contains(&"Emma"));
 
-    let loaded = eval(&app, r#"const u = await User.where("name", "Abigail").first(); await u.load("books"); u.books.map(b => b.title)"#).await;
+    let loaded = eval(&app, r#"const u = await User.where("name", "Mia").first(); await u.load("books"); u.books.map(b => b.title)"#).await;
     assert_eq!(loaded, json!(["Ulysses"]));
 
     let (code, report) = pry_json(&app, r#"await User.with("nope").get()"#, &[]).await;
@@ -819,7 +819,7 @@ async fn exposed_functions_take_typed_arguments(app: Application) {
     let id = eval(&app, r#"(await Book.where("title", "Dune").first()).id"#).await;
     assert_eq!(
         eval(&app, &format!("await bookSummary({id}, true)")).await,
-        json!({ "title": "Dune", "pages": 412, "author": "Taylor" })
+        json!({ "title": "Dune", "pages": 412, "author": "Sam" })
     );
     assert_eq!(eval(&app, &format!("(await bookSummary({id})).author")).await, Json::Null, "Option parameters may be left out");
     assert_eq!(eval(&app, r#"shout("quiet")"#).await, json!("QUIET"), "plain functions work, under their own name");
@@ -1103,14 +1103,14 @@ async fn where_has_filters_by_related_rows(app: Application) {
     seed(&app).await;
     eval(&app, r#"await User.create({ name: "Reader", email: "reader@example.com", password: "secret" })"#).await;
 
-    assert_eq!(eval(&app, r#"await User.has("books").orderBy("id").pluck("name")"#).await, json!(["Taylor", "Abigail"]));
+    assert_eq!(eval(&app, r#"await User.has("books").orderBy("id").pluck("name")"#).await, json!(["Sam", "Mia"]));
     assert_eq!(eval(&app, r#"await User.doesntHave("books").pluck("name")"#).await, json!(["Reader"]));
     let long = r#"await User.whereHas("books", q => q.where("pages", ">", 700)).pluck("name")"#;
-    assert_eq!(eval(&app, long).await, json!(["Abigail"]));
+    assert_eq!(eval(&app, long).await, json!(["Mia"]));
     let short = r#"await User.whereDoesntHave("books", q => q.where("pages", "<", 350)).orderBy("id").pluck("name")"#;
-    assert_eq!(eval(&app, short).await, json!(["Abigail", "Reader"]));
+    assert_eq!(eval(&app, short).await, json!(["Mia", "Reader"]));
     let either = r#"await User.where("name", "Reader").orWhereHas("books", q => q.where("title", "Dune")).orderBy("id").pluck("name")"#;
-    assert_eq!(eval(&app, either).await, json!(["Taylor", "Reader"]));
+    assert_eq!(eval(&app, either).await, json!(["Sam", "Reader"]));
 
     // Nested: books whose author has a book over 700 pages.
     let nested = r#"await Book.whereHas("user", q => q.whereHas("books", b => b.where("pages", ">", 700))).pluck("title")"#;
@@ -1135,15 +1135,15 @@ async fn model_scopes_are_query_methods(app: Application) {
     assert_eq!(eval(&app, "await Book.newest().long().count()").await, json!(1), "a builder scope still counts");
     assert_eq!(eval(&app, "await Book.where('title', 'Dune').orScope('long').newest().pluck('title')").await, json!(["Ulysses", "Dune"]));
     assert_eq!(eval(&app, "await Book.scope('long').exists()").await, json!(true));
-    assert_eq!(eval(&app, "await User.admins().pluck('name')").await, json!(["Abigail"]));
-    assert_eq!(eval(&app, r#"await User.whereHas("books", q => q.scope("long")).pluck("name")"#).await, json!(["Abigail"]));
+    assert_eq!(eval(&app, "await User.admins().pluck('name')").await, json!(["Mia"]));
+    assert_eq!(eval(&app, r#"await User.whereHas("books", q => q.scope("long")).pluck("name")"#).await, json!(["Mia"]));
     assert_eq!(eval(&app, "await Book.published().count()").await, json!(0));
 
     let meta = eval(&app, "(await prybox.models()).find(m => m.name === 'Book').scopes").await;
     assert_eq!(meta, json!(["long", "published", "newest"]));
 
     assert_eq!(eval(&app, "await Book.long().sum('pages')").await, json!(730), "condition scopes work in aggregates");
-    assert_eq!(eval(&app, r#"await User.whereHas("books", q => q.long()).value("name")"#).await, json!("Abigail"));
+    assert_eq!(eval(&app, r#"await User.whereHas("books", q => q.long()).value("name")"#).await, json!("Mia"));
     let (code, report) = pry_json(&app, "await Book.newest().sum('pages')", &[]).await;
     assert_eq!(code, 1);
     assert!(report["error"]["message"].as_str().unwrap().contains("`newest`"), "{report}");
@@ -1248,25 +1248,25 @@ async fn named_connections_follow_the_guards(app: Application) {
 async fn records_call_their_models_methods(app: Application) {
     seed(&app).await;
     let script = r#"
-        const taylor = await User.where("name", "Taylor").first();
-        const before = [await taylor.displayName(), taylor.is_admin];
-        await taylor.promote();
-        [before, taylor.is_admin, await taylor.displayName(), (await User.find(taylor.id)).is_admin, Object.keys(taylor).includes("promote")]
+        const sam = await User.where("name", "Sam").first();
+        const before = [await sam.displayName(), sam.is_admin];
+        await sam.promote();
+        [before, sam.is_admin, await sam.displayName(), (await User.find(sam.id)).is_admin, Object.keys(sam).includes("promote")]
     "#;
     assert_eq!(
         eval(&app, script).await,
-        json!([["Taylor", false], true, "Taylor (admin)", true, false]),
+        json!([["Sam", false], true, "Sam (admin)", true, false]),
         "a &mut self method updates the record in place; methods aren't fields"
     );
-    assert_eq!(eval(&app, r#"(await User.byEmail("abigail@example.com")).name"#).await, json!("Abigail"), "an associated function");
+    assert_eq!(eval(&app, r#"(await User.byEmail("mia@example.com")).name"#).await, json!("Mia"), "an associated function");
     assert_eq!(eval(&app, r#"await User.byEmail("nobody@example.com")"#).await, Json::Null);
     // A model a function returns is a record, with the model's methods...
     let script = r#"
-        const abigail = await User.byEmail("abigail@example.com");
+        const mia = await User.byEmail("mia@example.com");
         const books = await Catalog.matching("u");
-        [await abigail.displayName(), typeof abigail.promote, books.map((book) => book.title), typeof books[0].refresh, (await books[0].load("user")).user.name]
+        [await mia.displayName(), typeof mia.promote, books.map((book) => book.title), typeof books[0].refresh, (await books[0].load("user")).user.name]
     "#;
-    assert_eq!(eval(&app, script).await, json!(["Abigail (admin)", "function", ["Dune", "Ulysses"], "function", "Taylor"]));
+    assert_eq!(eval(&app, script).await, json!(["Mia (admin)", "function", ["Dune", "Ulysses"], "function", "Sam"]));
 
     let (code, _) = pry_json(&app, "await (await User.first()).promote()", &["--read-only"]).await;
     assert_eq!(code, 3, "a method is a write unless marked read_only");
@@ -1285,17 +1285,17 @@ async fn models_pass_as_arguments_by_key_or_record(app: Application) {
     seed(&app).await;
     let script = r#"
         const dune = await Book.where("title", "Dune").first();
-        const taylor = await User.where("name", "Taylor").first();
+        const sam = await User.where("name", "Sam").first();
         [
             await titleOf(dune), await titleOf(dune.id),
-            await greet(taylor), await greet(taylor.id), await greet(),
-            await taylor.wrote(dune), await taylor.wrote((await Book.where("title", "Ulysses").first()).id),
+            await greet(sam), await greet(sam.id), await greet(),
+            await sam.wrote(dune), await sam.wrote((await Book.where("title", "Ulysses").first()).id),
             await Catalog.sameAuthor(dune),
         ]
     "#;
     assert_eq!(
         eval(&app, script).await,
-        json!(["Dune", "Dune", "Hello, Taylor", "Hello, Taylor", "Hello, stranger", true, false, ["Emma"]])
+        json!(["Dune", "Dune", "Hello, Sam", "Hello, Sam", "Hello, stranger", true, false, ["Emma"]])
     );
 
     let (code, report) = pry_json(&app, "await titleOf(999999)", &[]).await;
@@ -1355,7 +1355,7 @@ async fn pages_stream_records_and_rows(app: Application) {
     "#;
     assert_eq!(
         eval(&app, script).await,
-        json!([true, true, ["Dune", "Emma"], [["Taylor", 2], ["Abigail", 1]], false])
+        json!([true, true, ["Dune", "Emma"], [["Sam", 2], ["Mia", 1]], false])
     );
 
     let (code, report) = pry_json(&app, "await db.books.chunk(2, () => {})", &[]).await;
@@ -1400,17 +1400,17 @@ async fn pages_follow_the_guards_and_connections(app: Application) {
 async fn requests_reach_the_apps_routes_in_process(app: Application) {
     seed(&app).await;
     let script = r#"
-        const taylor = await User.where("name", "Taylor").first();
+        const sam = await User.where("name", "Sam").first();
         const books = await app.get("/api/books");
-        const me = await app.get("/api/me", { as: taylor });
-        const byKey = await app.get("/api/me", { as: taylor.id });
-        const created = await app.post("/api/books", { title: "Children of Dune", pages: 444 }, { as: taylor });
-        const invalid = await app.post("/api/books", { title: "" }, { as: taylor });
+        const me = await app.get("/api/me", { as: sam });
+        const byKey = await app.get("/api/me", { as: sam.id });
+        const created = await app.post("/api/books", { title: "Children of Dune", pages: 444 }, { as: sam });
+        const invalid = await app.post("/api/books", { title: "" }, { as: sam });
         const missing = await app.get("/nope");
         [
             [books.status, books.ok, books.body, books.headers["content-type"]],
-            [me.status, me.body.name, me.body.id === taylor.id, byKey.body.id === taylor.id],
-            [created.status, created.body.title, (await Book.where("title", "Children of Dune").first()).user_id === taylor.id],
+            [me.status, me.body.name, me.body.id === sam.id, byKey.body.id === sam.id],
+            [created.status, created.body.title, (await Book.where("title", "Children of Dune").first()).user_id === sam.id],
             [invalid.status, invalid.error],
             [missing.status, missing.ok],
         ]
@@ -1419,7 +1419,7 @@ async fn requests_reach_the_apps_routes_in_process(app: Application) {
         eval(&app, script).await,
         json!([
             [200, true, ["Dune", "Emma", "Ulysses"], "application/json"],
-            [200, "Taylor", true, true],
+            [200, "Sam", true, true],
             [201, "Children of Dune", true],
             [422, "The title field is required."],
             [404, false],
@@ -1525,12 +1525,12 @@ async fn notifications_send_or_queue_by_name(app: Application) {
         json!([{ "name": "ReadingReminder", "notifiable": "User", "path": "app::notifications::ReadingReminder" }])
     );
     let script = r#"
-        const taylor = await User.where("name", "Taylor").first();
+        const sam = await User.where("name", "Sam").first();
         const dune = await Book.where("title", "Dune").first();
         [
-            await taylor.notify("ReadingReminder", { book: dune }),
-            await notify([taylor, (await User.where("name", "Abigail").first()).id], "ReadingReminder", { book: dune.id }),
-            await notify(taylor, "ReadingReminder", { book: dune }, { queue: true }),
+            await sam.notify("ReadingReminder", { book: dune }),
+            await notify([sam, (await User.where("name", "Mia").first()).id], "ReadingReminder", { book: dune.id }),
+            await notify(sam, "ReadingReminder", { book: dune }, { queue: true }),
             await db.scalar("select count(*) from jobs"),
         ]
     "#;
@@ -1581,9 +1581,9 @@ async fn table_queries_join_and_group(app: Application) {
     assert_eq!(
         eval(&app, script).await,
         json!([
-            [["Dune", "Taylor"], ["Emma", "Taylor"], ["Ulysses", "Abigail"]],
-            [{ "name": "Abigail", "books": 1, "pages": 730 }, { "name": "Taylor", "books": 2, "pages": 712 }],
-            ["Taylor"],
+            [["Dune", "Sam"], ["Emma", "Sam"], ["Ulysses", "Mia"]],
+            [{ "name": "Mia", "books": 1, "pages": 730 }, { "name": "Sam", "books": 2, "pages": 712 }],
+            ["Sam"],
             2,
             ["Reader"],
             { "total": 2 },
@@ -1620,7 +1620,7 @@ async fn model_queries_count_relations(app: Application) {
         const authors = await Book.withCount("user").orderBy("id").pluck("title");
         [users.map(u => [u.name, u.books_count, typeof u.promote]), pages, (await Book.withCount("user").first()).user_count, authors.length]
     "#;
-    assert_eq!(eval(&app, script).await, json!([[["Taylor", 2, "function"], ["Abigail", 1, "function"]], [2, 1], 1, 3]));
+    assert_eq!(eval(&app, script).await, json!([[["Sam", 2, "function"], ["Mia", 1, "function"]], [2, 1], 1, 3]));
 
     let (code, report) = pry_json(&app, r#"await User.withCount("posts").get()"#, &[]).await;
     assert_eq!(code, 1);
@@ -2265,7 +2265,7 @@ async fn aggregates_read_the_rows_a_query_returns(app: Application) {
         eval(&app, script).await,
         json!([
             1142, 412, 1442, 0, null, 300, ["Dune", "Emma", "Ulysses"], ["Ulysses", "Dune", "Emma"], ["Ulysses", "Dune", "Emma"],
-            ["Taylor", "Taylor", "Abigail"], [412, 300, 730], [2, 1]
+            ["Sam", "Sam", "Mia"], [412, 300, 730], [2, 1]
         ])
     );
     let (code, report) = pry_json(&app, r#"await db.books.groupBy("user_id").sum("pages")"#, &[]).await;
@@ -2379,7 +2379,7 @@ async fn scripts_pass_values_as_javascript_means_them(app: Application) {
 
     let (code, report) = pry_json(&app, r#"console.table(await User.orderBy("id").first(), ["name"])"#, &[]).await;
     assert_eq!(code, 0, "{report}");
-    assert!(report["logs"].to_string().contains("Taylor"), "one object is one row: {report}");
+    assert!(report["logs"].to_string().contains("Sam"), "one object is one row: {report}");
 }
 
 #[test]

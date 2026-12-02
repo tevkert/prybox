@@ -16,7 +16,7 @@ Each run boots the app in its own process, against the app's real database, mode
 
 ```shell
 cargo pry -e 'await db.users.count()' --json --read-only                   # development
-./app pry -e 'await User.where("email", "taylor@example.com").first()' --json --read-only --timeout 10
+./app pry -e 'await User.where("email", "sam@example.com").first()' --json --read-only --timeout 10
 echo 'await db.query("select count(*) as n from jobs")' | ./app pry --json --read-only
 ./app pry scripts/backfill.js --dry-run          # see what it would change, then roll it back
 ```
@@ -33,7 +33,7 @@ The value of the last expression is the result. Without `--json`, it prints as i
 With `--json`, stdout gets exactly one JSON object, whether the script succeeds or fails, and prybox prints nothing else there. `v` is the envelope's version, which changes only when a field changes incompatibly; new fields don't change it.
 
 ```json
-{"v":1,"ok":true,"result":{"id":1,"email":"taylor@example.com"},"logs":[],"mode":"read-only","durationMs":3}
+{"v":1,"ok":true,"result":{"id":1,"email":"sam@example.com"},"logs":[],"mode":"read-only","durationMs":3}
 {"v":1,"ok":false,"error":{"name":"ReadOnlyError","message":"updating `users` is not allowed in read-only mode","stack":null},"logs":[],"mode":"read-only","durationMs":1}
 ```
 

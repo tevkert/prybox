@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn splits_like_a_shell() {
         assert_eq!(split_command_line("route:list").unwrap(), ["route:list"]);
-        assert_eq!(split_command_line("greet 'Taylor Otwell' --loud").unwrap(), ["greet", "Taylor Otwell", "--loud"]);
+        assert_eq!(split_command_line("greet 'Sam Rivera' --loud").unwrap(), ["greet", "Sam Rivera", "--loud"]);
         assert_eq!(split_command_line(r#"a "b \"c\"" ''"#).unwrap(), ["a", "b \"c\"", ""]);
         assert!(split_command_line("a 'b").is_err());
     }
