@@ -661,8 +661,19 @@
       const target = keyOf();
       const out = await call('model.call', { model: spec.model, table: spec.table }, target ? target[spec.key] : null, name, args);
       if (target && out.record) Object.assign(target, out.record);
-      return out.value;
+      return fromHost(out.value);
     };
+
+  // Each model's spec by name, so a function that returns models hands back records...
+  const modelSpecs = {};
+
+  // A function's result: a model, or a list of them, arrives tagged, and becomes records.
+  const fromHost = (value) => {
+    if (!value || typeof value !== 'object' || (value.$prybox !== 'record' && value.$prybox !== 'records')) return value;
+    const spec = Object.prototype.hasOwnProperty.call(modelSpecs, value.model) ? modelSpecs[value.model] : null;
+    if (value.$prybox === 'record') return spec ? record(spec, value.value) : value.value;
+    return spec ? value.value.map((row) => record(spec, row)) : value.value;
+  };
 
   const record = (spec, row) => {
     if (row === null || row === undefined) return null;
@@ -1227,32 +1238,31 @@
     // Define a global per registered model, such as `User`, unless the name is taken.
     installModels(json) {
       for (const model of JSON.parse(json)) {
+        const spec = {
+          model: model.name,
+          table: model.table,
+          key: model.key,
+          secret: model.secretColumns,
+          relations: model.relations,
+          hasFactory: model.hasFactory,
+          factoryStates: model.factoryStates,
+          conditionScopes: model.conditionScopes,
+          builderScopes: model.builderScopes,
+          related: model.related,
+          methods: model.methods,
+          scopes: [],
+          wheres: [],
+          select: null,
+          orders: [],
+          limit: null,
+          offset: null,
+          with: [],
+        };
+        modelSpecs[model.name] = spec;
         if (!isIdentifier(model.name)) continue;
         if (globalThis[model.name] instanceof ModelQuery) continue;
         if (model.name in globalThis) continue;
-        define(
-          model.name,
-          new ModelQuery(null, {
-            model: model.name,
-            table: model.table,
-            key: model.key,
-            secret: model.secretColumns,
-            relations: model.relations,
-            hasFactory: model.hasFactory,
-            factoryStates: model.factoryStates,
-            conditionScopes: model.conditionScopes,
-            builderScopes: model.builderScopes,
-            related: model.related,
-            methods: model.methods,
-            scopes: [],
-            wheres: [],
-            select: null,
-            orders: [],
-            limit: null,
-            offset: null,
-            with: [],
-          }),
-        );
+        define(model.name, new ModelQuery(null, spec));
         builtins.add(model.name);
       }
     },
@@ -1260,7 +1270,7 @@
     // service's methods (`Billing.refund`) gather on one object per service: `Billing.refund(42)`.
     installFunctions(json) {
       for (const name of JSON.parse(json)) {
-        const fn = (...args) => call('fn', name, args);
+        const fn = async (...args) => fromHost(await call('fn', name, args));
         const dot = name.indexOf('.');
         if (dot < 0) {
           fns[name] = fn;

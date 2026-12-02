@@ -875,7 +875,7 @@ async fn services_macro_finds_container_services(app: Application) {
     seed(&app).await;
     assert_eq!(
         eval(&app, "Object.keys(Catalog)").await,
-        json!(["check", "loanCount", "localCount", "options", "rank", "sameAuthor", "search", "searches", "tally"]),
+        json!(["check", "loanCount", "localCount", "matching", "options", "rank", "sameAuthor", "search", "searches", "tally"]),
         "pub &self methods scripts can call; not &mut self, pub(crate), skip, or parameters serde can't read \
          (`rank` takes the catalog's own `Value`, which only looks like one; `raw` is unsafe)"
     );
@@ -1260,6 +1260,13 @@ async fn records_call_their_models_methods(app: Application) {
     );
     assert_eq!(eval(&app, r#"(await User.byEmail("abigail@example.com")).name"#).await, json!("Abigail"), "an associated function");
     assert_eq!(eval(&app, r#"await User.byEmail("nobody@example.com")"#).await, Json::Null);
+    // A model a function returns is a record, with the model's methods...
+    let script = r#"
+        const abigail = await User.byEmail("abigail@example.com");
+        const books = await Catalog.matching("u");
+        [await abigail.displayName(), typeof abigail.promote, books.map((book) => book.title), typeof books[0].refresh, (await books[0].load("user")).user.name]
+    "#;
+    assert_eq!(eval(&app, script).await, json!(["Abigail (admin)", "function", ["Dune", "Ulysses"], "function", "Taylor"]));
 
     let (code, _) = pry_json(&app, "await (await User.first()).promote()", &["--read-only"]).await;
     assert_eq!(code, 3, "a method is a write unless marked read_only");

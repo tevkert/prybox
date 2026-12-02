@@ -92,7 +92,7 @@ await ann.promote()                      // a &mut self method: `ann` shows the 
 - Each call loads the row by its key and runs your method.
 - Methods count as writes until marked `#[prybox::expose(read_only)]`, so read-only and dry-run sessions refuse them.
 - Methods scripts can't call (generic ones, ones returning `impl Trait`, ones taking `self` by value) are left out. Marking one makes the reason a compile error.
-- A model returned by a method or a function reaches the script as plain data, not as a record, so it has no methods. Load it through the model (`User.find(..)`) to call them.
+- A model a method or a function returns, alone, in an `Option`, or in a `Vec`, reaches the script as a record, with the model's methods: `(await User.byEmail("ann@example.com")).displayName()`. A model nested in another value, such as a struct's field, arrives as plain data.
 
 ## Jobs
 
@@ -194,7 +194,7 @@ await fns.shout("hi")                 // every function is on `fns` too
 - Functions can be `async` or plain.
 - Parameters arrive typed, through `serde`. `Option` parameters may be left out. Parameters must be owned values (`String`, not `&str`).
 - `&Application` and `Inject<T>` parameters are filled in for you.
-- The result can be any `Serialize` value.
+- The result can be any `Serialize` value, or a model, which the script gets as a record. A result that isn't `Serialize` fails when the function runs.
 - Exposed functions count as writes unless marked `read_only`.
 - `/fns` and `prybox.functions()` list every function with its parameters and doc comment.
 

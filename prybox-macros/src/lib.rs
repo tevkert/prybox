@@ -176,7 +176,7 @@ fn generate_models(scan: &Scan) -> TokenStream2 {
                 #[allow(unused_imports)]
                 use #p::{LoadEager as _, LoadFallback as _, ParseDeserialize as _, ParseFallback as _, RelateFallback as _, RelateHandle as _};
                 #[allow(unused_imports)]
-                use #p::{FailDisplay as _, FailFallback as _, FailInto as _, ShowFallback as _, ShowSerialize as _};
+                use #p::{FailDisplay as _, FailFallback as _, FailInto as _, ShowFallback as _, ShowModel as _, ShowModels as _, ShowOptionalModel as _, ShowSerialize as _};
                 #[allow(unused_imports)]
                 use #p::{ActAsFallback as _, ActAsUser as _, CountFallback as _, CountRelation as _};
 
@@ -1148,7 +1148,7 @@ fn discovered_method(
         #(#cfgs)*
         const _: () = {
             #[allow(unused_imports)]
-            use #p::{FailDisplay as _, FailFallback as _, FailInto as _, ShowFallback as _, ShowSerialize as _};
+            use #p::{FailDisplay as _, FailFallback as _, FailInto as _, ShowFallback as _, ShowModel as _, ShowModels as _, ShowOptionalModel as _, ShowSerialize as _};
 
             #[allow(non_snake_case, unused_variables, clippy::needless_borrow)]
             fn __prybox_call(
@@ -1318,11 +1318,11 @@ fn discovered_result(signature: &syn::Signature, invoke: TokenStream2, script_na
         ReturnType::Default => quote! {{ #call; ::core::result::Result::<#p::Json, ::laravel::Error>::Ok(#p::Json::Null) }},
         ReturnType::Type(_, ty) if returns_result(ty) => quote! {
             match #call {
-                ::core::result::Result::Ok(value) => (&#p::Shown(&value)).show(#script_name),
+                ::core::result::Result::Ok(value) => (&&&#p::Shown(&value)).show(#script_name),
                 ::core::result::Result::Err(error) => ::core::result::Result::Err((&&#p::Failure::new(error)).into_error()),
             }
         },
-        ReturnType::Type(..) => quote! {{ let value = #call; (&#p::Shown(&value)).show(#script_name) }},
+        ReturnType::Type(..) => quote! {{ let value = #call; (&&&#p::Shown(&value)).show(#script_name) }},
     }
 }
 
@@ -1773,15 +1773,22 @@ fn expose_signature(signature: &syn::Signature, target: Target<'_>, script_name:
         Target::Associated(ident) => quote!(Self::#ident(#(#call_arguments),*)),
     };
     let call = if signature.asyncness.is_some() { quote!(#invoke.await) } else { invoke };
+    // A model, or an `Option` or `Vec` of one, goes to the script as records it can call the
+    // model's methods on...
+    let show = quote! {{
+        #[allow(unused_imports)]
+        use #p::{ShowFallback as _, ShowModel as _, ShowModels as _, ShowOptionalModel as _, ShowSerialize as _};
+        (&&&#p::Shown(&value)).show(#script_name)
+    }};
     let result = match &signature.output {
         ReturnType::Default => quote! {{ #call; ::core::result::Result::Ok(#p::Json::Null) }},
         ReturnType::Type(_, ty) if returns_result(ty) => quote! {
             match #call {
-                ::core::result::Result::Ok(value) => #p::result(&value),
+                ::core::result::Result::Ok(value) => #show,
                 ::core::result::Result::Err(error) => ::core::result::Result::Err(::core::convert::Into::<::laravel::Error>::into(error)),
             }
         },
-        ReturnType::Type(..) => quote! {{ let value = #call; #p::result(&value) }},
+        ReturnType::Type(..) => quote! {{ let value = #call; #show }},
     };
 
     Ok(Exposed {

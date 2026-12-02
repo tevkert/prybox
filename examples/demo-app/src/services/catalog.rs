@@ -54,6 +54,11 @@ impl Catalog {
         n
     }
 
+    /// The books whose title contains `term`, which scripts get as records: `Catalog.matching("u")`.
+    pub async fn matching(&self, term: String) -> laravel::Result<Vec<Book>> {
+        Book::query().filter(col("title").like(format!("%{term}%"))).order_by(Book::id.asc()).get().await
+    }
+
     /// Titles containing `term`, at most `limit` of them.
     pub async fn search(&self, term: String, limit: Option<u64>) -> laravel::Result<Vec<String>> {
         self.searches.fetch_add(1, Ordering::SeqCst);

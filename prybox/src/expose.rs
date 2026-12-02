@@ -303,8 +303,53 @@ pub mod support {
         }
     }
 
-    /// A discovered method's result, on its way to JSON.
+    /// A function's result, on its way to JSON. `(&&&Shown(&value)).show(..)` sends a model, or
+    /// an `Option` or `Vec` of one, as records the script can call the model's methods on; any
+    /// other `Serialize` value as itself; and fails for the rest.
     pub struct Shown<'a, T>(pub &'a T);
+
+    /// A model result.
+    pub trait ShowModel {
+        /// # Errors
+        /// Fails when the model can't be shown as JSON.
+        fn show(&self, function: &str) -> laravel::Result<Json>;
+    }
+
+    /// An optional model result.
+    pub trait ShowOptionalModel {
+        /// # Errors
+        /// Fails when the model can't be shown as JSON.
+        fn show(&self, function: &str) -> laravel::Result<Json>;
+    }
+
+    /// A list of models.
+    pub trait ShowModels {
+        /// # Errors
+        /// Fails when a model can't be shown as JSON.
+        fn show(&self, function: &str) -> laravel::Result<Json>;
+    }
+
+    #[cfg(feature = "database")]
+    impl<M: crate::models::PryModel> ShowModel for &&Shown<'_, M> {
+        fn show(&self, _function: &str) -> laravel::Result<Json> {
+            Ok(serde_json::json!({ "$prybox": "record", "model": M::NAME, "value": crate::models::support::model_json(self.0)? }))
+        }
+    }
+
+    #[cfg(feature = "database")]
+    impl<M: crate::models::PryModel> ShowOptionalModel for &&Shown<'_, Option<M>> {
+        fn show(&self, function: &str) -> laravel::Result<Json> {
+            self.0.as_ref().map_or(Ok(Json::Null), |model| (&&&Shown(model)).show(function))
+        }
+    }
+
+    #[cfg(feature = "database")]
+    impl<M: crate::models::PryModel> ShowModels for &&Shown<'_, Vec<M>> {
+        fn show(&self, _function: &str) -> laravel::Result<Json> {
+            let rows = self.0.iter().map(crate::models::support::model_json).collect::<laravel::Result<Vec<_>>>()?;
+            Ok(serde_json::json!({ "$prybox": "records", "model": M::NAME, "value": rows }))
+        }
+    }
 
     pub trait ShowSerialize {
         /// # Errors
@@ -312,7 +357,7 @@ pub mod support {
         fn show(&self, function: &str) -> laravel::Result<Json>;
     }
 
-    impl<T: Serialize> ShowSerialize for Shown<'_, T> {
+    impl<T: Serialize> ShowSerialize for &Shown<'_, T> {
         fn show(&self, _function: &str) -> laravel::Result<Json> {
             result(self.0)
         }
@@ -324,7 +369,7 @@ pub mod support {
         fn show(&self, function: &str) -> laravel::Result<Json>;
     }
 
-    impl<T> ShowFallback for &Shown<'_, T> {
+    impl<T> ShowFallback for Shown<'_, T> {
         fn show(&self, function: &str) -> laravel::Result<Json> {
             Err(laravel::Error::msg(format!(
                 "{function}() ran, but returns a `{}`, which doesn't implement `Serialize`, so prybox can't show it",

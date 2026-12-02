@@ -134,7 +134,7 @@ pub mod __private {
     pub use crate::events::{ConfigSectionRegistration, EventRegistration, NotificationRegistration};
     pub use crate::expose::support::{
         Arg, ArgDeserialize, ArgModel, ArgOptionalModel, FailDisplay, FailFallback, FailInto, Failure, InferredDeserialize,
-        InferredFallback, ShowFallback,
+        InferredFallback, ShowFallback, ShowModel, ShowModels, ShowOptionalModel,
         ShowSerialize, Shown, argument, result, unreachable_value, FutureOf, LocalFuture, SendFuture, Sendable,
     };
     #[cfg(feature = "database")]
