@@ -40,7 +40,8 @@ A session runs in one of three modes. Choose one with `--read-only` (or `--ro`),
 | Functions and methods marked `read_only`, `.with_read_fn` | ✓ | ✓ (database writes rolled back) | ✓ (database writes refused) |
 | `app.get(..)` to your routes | ✓ | runs; database writes **refused** | runs; database writes **refused** |
 | `app.post(..)` and other methods | ✓ | refused | refused |
-| `http.get(..)`, `cache.get(..)`, redis reads | ✓ | ✓ | ✓ |
+| `cache.get(..)`, redis reads | ✓ | ✓ | ✓ |
+| `http.get(..)` | ✓ | recorded, answered with an empty `200` unless [let through](#what-a-dry-run-records) | ✓ (a real request) |
 
 With `--json`, a refusal is a `ReadOnlyError` or a `DryRunError`, and the exit code is 3. See [Agents](agents.md#exit-codes).
 

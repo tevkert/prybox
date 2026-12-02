@@ -159,7 +159,7 @@ await events.list()   notifications.list()
 ```
 
 - **How they're built:** from the fields you pass. A type that derives `Queueable` is built the way the queue worker builds it, so a model field takes a key or a record. Any other type goes through `serde`. A type that has neither says so when you try.
-- **Guards:** dispatching an event, or sending a notification now, can do anything, so `--read-only` and `--dry-run` refuse them. Queueing a notification is allowed in a dry run, but its jobs wait for a commit the dry run never makes.
+- **Guards:** dispatching an event can do anything, so `--read-only` and `--dry-run` refuse it. Sending a notification now is refused in `--read-only`, and `--dry-run` records it instead of sending it. Queueing a notification is allowed in a dry run, but its jobs wait for a commit the dry run never makes.
 
 ## Config sections
 

@@ -463,7 +463,7 @@ pub struct AuditEvent {
     pub source: String,
     /// The mode it ran in.
     pub mode: Mode,
-    /// Where it came from: `repl`, `execute` (`-e`), `stdin`, or `file`.
+    /// Where it came from: `repl`, `execute` (`-e`), `file`, `stdin`, `serve`, or `describe`.
     pub origin: String,
     /// The OS user running prybox, from `$USER` or `$USERNAME`.
     pub user: Option<String>,

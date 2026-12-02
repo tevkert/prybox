@@ -80,7 +80,7 @@ await cache.get("some:key")
 await config("app.env")   // any section or key, as in config("database.connections"); secrets show as [redacted]
 ```
 
-- Models (`User`, `Book`) are the only capitalized globals. They go through the app's model code:
+- Capitalized globals are the app's models (`User`, `Book`) and services (`Billing`). Models go through the app's model code:
   their JSON hides secret fields, and writes run hooks and events and hash passwords. Raw tables
   live on `db` (`db.users`, `db.books`, or `db.table("users")`): they skip the model, and won't
   write secret columns such as passwords. Prefer the model.

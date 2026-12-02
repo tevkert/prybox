@@ -23,7 +23,7 @@ This page is the reference. For how scripts reach your app's own code, see [Your
 
 | Global | What it is |
 | --- | --- |
-| `User`, `Book`, ... | One per model in your app. Models are the only capitalized globals |
+| `User`, `Book`, ... | One per model in your app. Your services (`Billing`) are capitalized globals too; tables are on `db` |
 | `db` | Raw tables (`db.books`), raw SQL, transactions, and other connections |
 | `app` | Requests to your app's own routes, in-process |
 | `cache`, `queue`, `storage`, `http`, `crypt`, `hash`, `redis` | The framework's services (`redis` only with the `redis` feature) |
@@ -238,7 +238,7 @@ await redis.command("GET", "key")   redis.get("key")   redis.set("key", "v", ttl
 
 - **Jobs** are dispatched by their type name (`ReindexBook`) or their queue name. A model field takes the model's key or a record. See [Jobs](your-code.md#jobs).
 - **`redis`** exists only with prybox's `redis` feature. Read commands (`GET`, `HGETALL`, `SCAN`, ...) run in every mode; others are writes.
-- `http` and `redis` writes, `cache` and `storage` writes, and `queue.dispatchSync` can't be rolled back, so read-only and dry-run sessions refuse them. See [Modes](production.md#modes).
+- `redis` writes, `cache` and `storage` writes, and `queue.dispatchSync` can't be rolled back, so read-only and dry-run sessions refuse them. `http` writes are refused in read-only; a dry run records every `http` request instead of sending it, and answers with an empty `200`. See [Modes](production.md#modes).
 
 **Configuration.** `config(key)` reads the app's configuration as a tree, with secrets hidden:
 
@@ -285,7 +285,7 @@ await events.list()   notifications.list()
 
 A model field takes a key or a record, and so do the recipients.
 
-Dispatching an event, or sending a notification now, can do anything, so read-only and dry-run sessions refuse them. Queueing a notification is allowed in a dry run, but its jobs wait for a commit the dry run never makes.
+Dispatching an event can do anything, so read-only and dry-run sessions refuse it. Sending a notification now is refused in read-only; a dry run records it instead of sending it ([What a dry run records](production.md#what-a-dry-run-records)). Queueing a notification is allowed in a dry run, but its jobs wait for a commit the dry run never makes.
 
 ## Utilities
 

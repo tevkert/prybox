@@ -12,7 +12,7 @@ prybox follows tinker and Eloquent where it can, so most of what you know carrie
 - **It runs inside your compiled binary.** `./app pry` needs no Rust compiler and no source on the server.
 - **Scripts reach the code you make reachable.** A compiled Rust app can't call arbitrary functions by name, so scripts reach your models, jobs, services, events, and notifications (through `prybox::discover!()`), and the functions you mark `#[prybox::expose]` or register with `.with_fn`. Tinker can call anything because PHP resolves names at runtime. See [Your code in scripts](your-code.md).
 - **Each run is its own process.** prybox boots the app in its own process, for the REPL and the CLI alike, as tinker does. It isn't attached to a running server, so a singleton's state starts fresh.
-- **Raw tables are on `db`.** `db.books` is `DB::table('books')`. Models (`User`, `Book`) are the only capitalized globals.
+- **Raw tables are on `db`.** `db.books` is `DB::table('books')`. The capitalized globals are your models (`User`, `Book`) and services (`Billing`).
 - **It has modes.** `--read-only` and `--dry-run` keep a session from changing data, and production starts read-only. See [Production](production.md).
 - **It runs headless.** `-e`, files, stdin, `--json`, `--describe`, and `--serve` are built for scripts and agents. See [Agents and scripts](agents.md).
 - **Familiar from PsySH:** `_` is the last result and `_e` the last error, `/vars` is `ls`, `/wtf` shows the last error's stack, and `-i helpers.js` is `tinker helpers.php`. Ctrl+C at the prompt leaves, as in tinker.

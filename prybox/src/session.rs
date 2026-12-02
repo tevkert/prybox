@@ -32,7 +32,8 @@ pub struct SessionOptions {
     /// Apply the REPL's conveniences: top-level `let`/`const` may be declared again in a later
     /// turn, and a pasted line that starts with `(` or `[` starts a new statement.
     pub relax_declarations: bool,
-    /// Where scripts come from, for the audit hook: `repl`, `execute`, `stdin`, or `file`.
+    /// Where scripts come from, for the audit hook: `repl`, `execute`, `file`, `stdin`, `serve`, or
+    /// `describe`.
     pub origin: String,
     /// Where `console.log` and friends go.
     pub log_sink: LogSink,
