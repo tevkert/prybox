@@ -90,7 +90,7 @@ pub(crate) struct State {
     pub schemas: RwLock<BTreeMap<String, SchemaInfo>>,
     /// The named connections this session has used, which later dry runs cover from the start.
     #[cfg(feature = "database")]
-    pub known_connections: guard::Covered,
+    pub known_connections: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// The running evaluation's timeout, which the session's transactions also give the database.
     #[cfg(feature = "database")]
     pub timeout: std::sync::Mutex<Option<Duration>>,
@@ -107,7 +107,7 @@ pub(crate) struct State {
     /// Connections a dry run couldn't open on its own, which later dry runs don't wait for again
     /// unless the script uses them.
     #[cfg(feature = "database")]
-    pub unavailable: guard::Covered,
+    pub unavailable: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl State {
@@ -311,12 +311,12 @@ impl State {
         let mut transactions = self.transactions.lock().await;
         let own = self.session_transactions.load(std::sync::atomic::Ordering::SeqCst);
         if transactions.len() > own {
+            // A read-only run still reads there, and the guard refuses its writes either way...
+            if self.mode() == Mode::ReadOnly {
+                return Ok(());
+            }
             self.known_connections.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone());
-            self.unavailable.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
-            return Err(match self.mode() {
-                Mode::ReadOnly => guard::UncoveredConnection(key).into(),
-                _ => guard::DryRunViolation { connection: key, reason: guard::DryRunRefusal::Uncovered }.into(),
-            });
+            return Err(guard::DryRunViolation { connection: key, reason: guard::DryRunRefusal::Uncovered }.into());
         }
         self.covered.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone());
         let begun = match transactions.last_mut() {
@@ -432,29 +432,6 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
-    /// The connections the session has met, which later evaluations cover from the start.
-    fn known_connections(&self) -> guard::Covered {
-        #[cfg(feature = "database")]
-        {
-            Arc::clone(&self.state.known_connections)
-        }
-        #[cfg(not(feature = "database"))]
-        {
-            guard::Covered::default()
-        }
-    }
-
-    /// The connections that failed to open, which evaluations skip until one needs them.
-    fn unavailable_connections(&self) -> guard::Covered {
-        #[cfg(feature = "database")]
-        {
-            Arc::clone(&self.state.unavailable)
-        }
-        #[cfg(not(feature = "database"))]
-        {
-            guard::Covered::default()
-        }
-    }
 
     /// Start a session for `app`, with the prybox configuration its service provider registered.
     ///
@@ -506,9 +483,9 @@ impl Session {
             #[cfg(feature = "database")]
             schemas: RwLock::new(BTreeMap::new()),
             #[cfg(feature = "database")]
-            known_connections: guard::Covered::default(),
+            known_connections: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             #[cfg(feature = "database")]
-            unavailable: guard::Covered::default(),
+            unavailable: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             #[cfg(feature = "database")]
             timeout: std::sync::Mutex::new(None),
             #[cfg(feature = "database")]
@@ -621,7 +598,7 @@ impl Session {
         {
             *self.state.timeout.lock().unwrap_or_else(PoisonError::into_inner) = settings.timeout;
         }
-        let (result, abandoned_transactions) = guard::scope(mode, Arc::clone(&self.state.covered), self.known_connections(), self.unavailable_connections(), async {
+        let (result, abandoned_transactions) = guard::scope(mode, Arc::clone(&self.state.covered), async {
             #[cfg(feature = "database")]
             if mode.rolls_back() {
                 if let Err(error) = self.begin_session_transaction(source).await {

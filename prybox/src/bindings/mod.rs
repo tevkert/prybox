@@ -89,9 +89,6 @@ impl Args {
 
 /// A Laravel error as a script sees it. Database errors name the SQL, not the bound values.
 pub(crate) fn laravel_error(error: laravel::Error) -> HostError {
-    if let Some(violation) = error.downcast_ref::<guard::UncoveredConnection>() {
-        return HostError::kind("ReadOnlyError", violation.to_string());
-    }
     if let Some(violation) = error.downcast_ref::<guard::ReadOnlyViolation>() {
         return HostError::kind("ReadOnlyError", violation.to_string());
     }
@@ -101,8 +98,7 @@ pub(crate) fn laravel_error(error: laravel::Error) -> HostError {
     let refused = error
         .downcast_ref::<guard::TransactionControl>()
         .map(ToString::to_string)
-        .or_else(|| error.downcast_ref::<guard::MultipleStatements>().map(ToString::to_string))
-        .or_else(|| error.downcast_ref::<guard::UnclearSql>().map(ToString::to_string));
+        .or_else(|| error.downcast_ref::<guard::MultipleStatements>().map(ToString::to_string));
     if let Some(message) = refused {
         let kind = if guard::current() == Some(guard::Mode::DryRun) { "DryRunError" } else { "ReadOnlyError" };
         return HostError::kind(kind, message);

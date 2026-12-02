@@ -1706,22 +1706,12 @@ async fn databases_enforce_the_session_modes(app: Application) {
     assert_eq!((code, report["result"].clone()), (0, json!(1)), "read-only, on a named connection: {report}");
     let (code, report) = pry_json(&app, r#"await db.connection("reporting").scalar("pragma query_only(0)")"#, &["--read-only"]).await;
     assert_eq!(code, 3, "a pragma that sets with parentheses is a write: {report}");
-    // A connection the session can't hold a transaction on yet, here first named inside
-    // db.transaction, is refused rather than read without one...
-    let hidden = r#"const name = ["arch", "ive"].join(""); await db.transaction(async () => db.connection(name).scalar("select 1"))"#;
-    let (code, report) = pry_json(&app, hidden, &["--read-only"]).await;
-    assert_eq!(code, 3, "{report}");
-    assert!(report["error"]["message"].as_str().unwrap().contains("later runs open one from the start"), "{report}");
-    // Laravel's own `like .. escape '\'` on SQLite reads alike everywhere SQLite is concerned...
+    // Laravel's own `like .. escape '\'` on SQLite, which named-connection schema reads use...
     let (code, report) = pry_json(&app, r#"Array.isArray(await db.connection("reporting").tables())"#, &["--read-only"]).await;
     assert_eq!((code, report["result"].clone()), (0, json!(true)), "{report}");
-    // ...while a SQLite parameter that swallows a quote doesn't.
-    let (code, report) = pry_json(&app, r#"await db.connection("reporting").query("select $1::(');commit;--')")"#, &["--read-only"]).await;
-    assert_eq!(code, 3, "{report}");
-    // ...and SQL that databases read differently, such as with a comment, is refused too.
+    // ...and a comment in raw SQL is fine.
     let (code, report) = pry_json(&app, r#"await db.scalar("select 1 -- note")"#, &["--read-only"]).await;
-    assert_eq!(code, 3, "{report}");
-    assert!(report["error"]["message"].as_str().unwrap().contains("read differently"), "{report}");
+    assert_eq!((code, report["result"].clone()), (0, json!(1)), "{report}");
 
     let timeout = match driver.as_str().unwrap() {
         "PostgreSQL" => Some(("show statement_timeout", json!("5s"))),
