@@ -523,7 +523,7 @@ fn help() -> String {
     out.push_str(&heading("Commands"));
     out.push('\n');
     for (name, description) in SLASH_COMMANDS {
-        out.push_str(&format!("  {:<10} {description}\n", palette::paint(palette::ACCENT, *name)));
+        out.push_str(&format!("  {} {description}\n", palette::paint(palette::ACCENT, format!("{name:<10}"))));
     }
     out.push('\n');
     out.push_str(&heading("Scripting (JavaScript with top-level await)"));

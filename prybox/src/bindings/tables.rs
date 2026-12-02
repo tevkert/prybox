@@ -251,18 +251,36 @@ fn raw_aliases(sql: &str) -> Vec<String> {
 }
 
 /// `orderByRaw("pages desc")`: the SQL without its trailing direction, and that direction, since
-/// the query builder adds its own.
-fn raw_order(sql: &str) -> (&str, bool) {
+/// the query builder adds its own. It can't follow `nulls first` or `nulls last`.
+fn raw_order(sql: &str) -> Result<(&str, bool), HostError> {
     let trimmed = sql.trim_end();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with("nulls first") || lower.ends_with("nulls last") {
+        return Err(HostError::new(
+            "orderByRaw(..) can't end with `nulls first` or `nulls last`, since the query builder adds a direction after it; order by the null test first, as in orderByRaw(\"isbn is null\").orderBy(\"isbn\", \"desc\")",
+        ));
+    }
     for (word, descending) in [("desc", true), ("asc", false)] {
         if trimmed.len() > word.len() && trimmed[trimmed.len() - word.len()..].eq_ignore_ascii_case(word) {
             let rest = &trimmed[..trimmed.len() - word.len()];
             if rest.ends_with(char::is_whitespace) {
-                return (rest.trim_end(), descending);
+                return Ok((rest.trim_end(), descending));
             }
         }
     }
-    (trimmed, false)
+    Ok((trimmed, false))
+}
+
+/// Whether a selection, as written (`"title"`, `"books.title"`, `"books.*"`, an alias), gives the
+/// value `pluck(column)` asks for: a qualified column only by that table.
+fn selects(picked: &str, column: &str) -> bool {
+    if picked == "*" || picked == column {
+        return true;
+    }
+    match column.rsplit_once('.') {
+        Some((table, _)) => picked == format!("{table}.*"),
+        None => picked.ends_with(".*") || picked.rsplit_once('.').is_some_and(|(_, bare)| bare == column),
+    }
 }
 
 /// `"users.name as author"` as the column and its alias.
@@ -387,6 +405,8 @@ pub(crate) struct Compiled {
     pub selected: bool,
     /// Whether the spec joins or groups, which only a table's rows can show.
     pub reshaped: bool,
+    /// Whether this is a model's query, such as `User.where(..)`, rather than a raw table's.
+    model: bool,
     /// The names a `select(..)` gives its values, with `*` for every column or raw SQL.
     selection: Vec<String>,
     columns: Columns,
@@ -438,7 +458,13 @@ impl Compiled {
     }
 
     /// Refuse to read a model's secret column, such as a password hash, as `pluck` refuses.
+    ///
+    /// Only a model's query: a raw table returns its rows as stored, secrets too, so refusing one
+    /// column there would protect nothing.
     fn check_not_secret(&self, state: &State, column: &str) -> Result<(), HostError> {
+        if !self.model {
+            return Ok(());
+        }
         match super::models::secret_owner(state, self.connection.as_deref(), &self.table_ident(), column) {
             Some(model) => Err(HostError::new(format!("`{}.{column}` is secret, so the `{}` model won't show it", self.table_ident(), model.name))),
             None => Ok(()),
@@ -504,7 +530,7 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
             let name = column.rsplit('.').next().unwrap_or(&column).to_owned();
             // A query whose selection has the column keeps it, as Laravel's `pluck` does, so its
             // aliases still work in `having`; the value comes from the row by name...
-            let selected = compiled.selected && compiled.selection.iter().any(|picked| picked == "*" || *picked == name || *picked == column);
+            let selected = compiled.selected && compiled.selection.iter().any(|picked| selects(picked, &column));
             let query = if selected { compiled.builder.into_query() } else { compiled.builder.select([col(&column)]).into_query() };
             let rows = state.in_transaction(query.select()).await.map_err(laravel_error)?;
             let rows = convert::rows_to_json(&rows).map_err(laravel_error)?;
@@ -686,8 +712,7 @@ fn is_timestamp(column: &crate::schema::ColumnInfo) -> bool {
 }
 
 fn is_integer(type_name: &str) -> bool {
-    let kind = type_name.to_ascii_uppercase();
-    kind.contains("INT") || kind.contains("SERIAL")
+    convert::is_integer(&type_name.to_ascii_uppercase())
 }
 
 /// The values for an insert or update, with timestamps filled in on insert.
@@ -837,6 +862,7 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
         selected: false,
         reshaped,
         selection: Vec::new(),
+        model: model.is_some(),
         columns: columns.clone(),
     };
 
@@ -847,8 +873,7 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
             picked.push(match selection {
                 Selected::Column(column) => {
                     let (column, alias) = split_alias(column);
-                    let bare = column.rsplit('.').next().unwrap_or(column);
-                    compiled.selection.push(alias.unwrap_or(bare).to_owned());
+                    compiled.selection.push(alias.unwrap_or(column).to_owned());
                     if column != "*" && !column.ends_with(".*") {
                         columns.check(column)?;
                     }
@@ -869,7 +894,10 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
                     }
                 }
                 Selected::Raw { raw: sql } => {
-                    compiled.selection.push("*".to_owned());
+                    compiled.selection.extend(raw_aliases(sql));
+                    if sql.split(',').map(str::trim).any(|piece| piece == "*" || piece.ends_with(".*")) {
+                        compiled.selection.push("*".to_owned());
+                    }
                     raw(sql).into()
                 }
             });
@@ -963,7 +991,7 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
         let order = match (&order.raw, &order.column) {
             (Some(sql), _) => {
                 let (sql, descending) = match order.direction.as_str() {
-                    "" => raw_order(sql),
+                    "" => raw_order(sql)?,
                     direction => (sql.as_str(), direction == "desc"),
                 };
                 if descending { raw(sql).desc() } else { raw(sql).asc() }

@@ -282,6 +282,11 @@ struct JsHighlighter {
 impl Highlighter for JsHighlighter {
     fn highlight(&self, line: &str, _cursor: usize) -> StyledText {
         let mut styled = StyledText::new();
+        // NO_COLOR: the input as typed...
+        if !palette::enabled() {
+            styled.push((nu_ansi_term::Style::new(), line.to_owned()));
+            return styled;
+        }
         if super::commands::is_slash_command(line.trim_start()) {
             styled.push((palette::ACCENT.normal(), line.to_owned()));
             return styled;
@@ -576,7 +581,7 @@ mod tests {
             nullable: false,
             default: None,
             auto_increment: false,
-            holds_instants: false,
+            holds_instants: Some(false),
         };
         CompletionData {
             globals: vec![

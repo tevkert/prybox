@@ -430,8 +430,10 @@ impl Engine {
             (Stop::Deadline, Some(limit)) => EvalError::Timeout(limit),
             _ => EvalError::Cancelled,
         };
+        // A script that threw has failed: what it left running is abandoned, not waited for...
         let (result, settled) = match within(deadline, cancelled.as_mut(), self.evaluate(source)).await {
-            Ok(result) => (result, within(deadline, cancelled.as_mut(), self.settle()).await),
+            Ok(Ok(output)) => (Ok(output), within(deadline, cancelled.as_mut(), self.settle()).await),
+            Ok(Err(error)) => (Err(error), Ok(())),
             Err(stop) => (Err(stopped(stop)), Ok(())),
         };
         let timed_out = self.interrupt.fired.load(Ordering::SeqCst);
@@ -445,8 +447,8 @@ impl Engine {
             // The script's own value was ready; only what it didn't await was cut short, as a
             // losing `sleep` in a `Promise.race` would be. The value stands...
             (Ok(output), _) if settled.is_err() || timed_out || was_cancelled => {
-                let why = if was_cancelled || settled == Err(Stop::Cancelled) { "cancelled" } else { "the timeout" };
-                self.host.log(LogLevel::Warn, format!("work the script didn't await was stopped by {why}; the result is the script's own"));
+                let why = if was_cancelled || settled == Err(Stop::Cancelled) { "cancelled" } else { "stopped by the timeout" };
+                self.host.log(LogLevel::Warn, format!("work the script didn't await was {why}; the result is the script's own"));
                 Ok(output)
             }
             (result, _) => result,
@@ -467,8 +469,14 @@ impl Engine {
 
     /// Run the runtime's pending work until none is left. A job that throws, such as a promise
     /// that rejects with no one awaiting it, is passed over, as the docs say.
+    ///
+    /// The runtime runs jobs back to back without yielding, so after one that threw, such as
+    /// one the timeout or Ctrl+C interrupted, this yields: the deadline and the cancel get seen,
+    /// even when an endless chain of promises keeps queueing jobs.
     async fn settle(&self) {
-        while self.runtime.idle().await.is_err() {}
+        while self.runtime.idle().await.is_err() {
+            tokio::task::yield_now().await;
+        }
     }
 
     /// A handle that cancels the running evaluation from another thread.

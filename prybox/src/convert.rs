@@ -117,7 +117,7 @@ pub(crate) fn column_to_json(row: &AnyRow, index: usize) -> laravel::Result<Json
 
 /// Whether a column type is an integer type: `INT`, `BIGINT UNSIGNED`, `SERIAL`, but not
 /// `INTERVAL` or `POINT`.
-fn is_integer(kind: &str) -> bool {
+pub(crate) fn is_integer(kind: &str) -> bool {
     (kind.contains("INT") && !kind.contains("INTERVAL") && !kind.contains("POINT")) || kind.contains("SERIAL")
 }
 
@@ -277,6 +277,11 @@ pub fn bind_for_column(value: &Json, column_type: Option<&str>, driver: Driver) 
         Json::String(text) if driver == Driver::Sqlite && kind == crate::schema::SQLITE_INSTANTS => {
             parse_timestamp(text).map_or_else(|| bind(value), |timestamp| Value::Timestamp(Some(timestamp)))
         }
+        // ...and text that names its offset is an instant on any SQLite date-time column, as a
+        // value read from one prints...
+        Json::String(text) if driver == Driver::Sqlite && (kind.contains("DATETIME") || kind.contains("TIMESTAMP")) => {
+            Timestamp::from_str(text).map_or_else(|_| bind(value), |timestamp| Value::Timestamp(Some(timestamp)))
+        }
         Json::String(text) => Value::Text(Some(Cow::Owned(text.clone()))),
         Json::Array(_) | Json::Object(_) => Value::json(value),
     }
@@ -408,6 +413,7 @@ mod tests {
         assert_eq!(bind_for_column(&Json::from(123), Some("varchar"), Driver::Sqlite), Value::BigInteger(Some(123)));
         assert!(matches!(bind_for_column(&Json::from("2026-12-02 10:00:00"), Some(crate::schema::SQLITE_INSTANTS), Driver::Sqlite), Value::Timestamp(Some(_))));
         assert!(matches!(bind_for_column(&Json::from("2026-12-02 10:00:00"), Some("datetime"), Driver::Sqlite), Value::Text(Some(_))));
+        assert!(matches!(bind_for_column(&Json::from("2026-12-02T10:00:00Z"), Some("datetime"), Driver::Sqlite), Value::Timestamp(Some(_))));
     }
 
     #[test]

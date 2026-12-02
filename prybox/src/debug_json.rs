@@ -290,8 +290,9 @@ fn scrub_url(text: &str) -> Option<String> {
     while let Some(found) = rest.find("://") {
         out.push_str(&rest[..found + 3]);
         rest = &rest[found + 3..];
-        // The credentials end at the host's `@`, before the path, query, or the next word...
-        let authority = rest.find(|c: char| matches!(c, '/' | '?' | '#' | '"' | ',') || c.is_whitespace()).unwrap_or(rest.len());
+        // The credentials end at the host's `@`, before the path or the next word; a password may
+        // hold `,`, `#`, or `?`...
+        let authority = rest.find(|c: char| c == '/' || c.is_whitespace()).unwrap_or(rest.len());
         if let Some(at) = rest[..authority].rfind('@') {
             out.push_str("[redacted]@");
             rest = &rest[at + 1..];
@@ -335,6 +336,7 @@ mod tests {
             "nested": { "client_secret": "s", "url": "redis://user:pass@cache:6379/0", "plain": "https://example.com/a@b" },
             "token_ttl": 60, "missing_token": null,
             "urls": "first https://example.com/x then redis://u:p@cache:6379",
+            "odd": "https://hooks:s3c,r#e?t@payments.example.com/in",
         });
         redact(&mut value);
         assert_eq!(
@@ -344,6 +346,7 @@ mod tests {
                 "nested": { "client_secret": "[redacted]", "url": "redis://[redacted]@cache:6379/0", "plain": "https://example.com/a@b" },
                 "token_ttl": "[redacted]", "missing_token": null,
                 "urls": "first https://example.com/x then redis://[redacted]@cache:6379",
+                "odd": "https://[redacted]@payments.example.com/in",
             })
         );
     }

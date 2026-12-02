@@ -381,23 +381,25 @@
     }
 
     // `having("books", ">", 1)` on a selected name, or `having(db.count("id"), ">", 1)`.
-    _having(boolean, target, operator, value) {
-      if (value === undefined) {
+    _having(boolean, target, ...rest) {
+      let [operator, value] = rest;
+      if (rest.length < 2) {
         value = operator;
         operator = '=';
       }
+      if (value === undefined) throw new TypeError(`having(${JSON.stringify(String(target.alias || target.column || target))}, ..) got undefined`);
       const clause = target && typeof target === 'object' && target.aggregate
         ? { aggregate: { aggregate: target.aggregate, column: target.column } }
         : { column: String(target) };
       return this._with((s) => (s.havings = [...(s.havings || []), { ...clause, operator: String(operator).toLowerCase(), value, boolean }]));
     }
 
-    having(target, operator, value) {
-      return this._having('and', target, operator, value);
+    having(...args) {
+      return this._having('and', ...args);
     }
 
-    orHaving(target, operator, value) {
-      return this._having('or', target, operator, value);
+    orHaving(...args) {
+      return this._having('or', ...args);
     }
 
     havingRaw(sql) {

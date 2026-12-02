@@ -17,6 +17,8 @@ use crate::builder::{FnEntry, PryboxConfig, Registration};
 use crate::expose::FunctionInfo;
 use crate::engine::{Engine, EvalError, EvalSettings, Host, HostError, Limits, LogLevel, Output};
 use crate::guard::{self, AuditEvent, AuditPhase, Mode};
+#[cfg(feature = "database")]
+use crate::schema::ColumnInfo;
 use crate::schema::SchemaInfo;
 
 /// Where `console` output goes while a script runs.
@@ -84,6 +86,10 @@ pub(crate) struct State {
     /// How many of `transactions` the session itself opened: one per connection it covers.
     #[cfg(feature = "database")]
     pub session_transactions: std::sync::atomic::AtomicUsize,
+    /// A script changed the schema, as `create table` does: read it again once the evaluation's
+    /// transactions end, since a rollback may undo the change.
+    #[cfg(feature = "database")]
+    pub schema_changed: std::sync::atomic::AtomicBool,
     /// The connections the running dry run can roll back, by connection name.
     pub covered: guard::Covered,
     /// The schemas of named connections, introspected when a script first uses them.
@@ -298,21 +304,45 @@ impl State {
     #[cfg(feature = "database")]
     pub async fn ensure_tables(&self, connection: Option<&str>, tables: &[String]) {
         let key = self.connection_key(connection);
-        let missing: Vec<String> = self.with_schema(key.as_deref(), |schema| {
-            let mut missing: Vec<String> =
-                tables.iter().filter(|name| schema.table(name).is_some_and(|table| !table.loaded)).cloned().collect();
-            missing.sort();
-            missing.dedup();
-            missing
+        // Tables not read yet, and those with a SQLite date-time column whose format no row has
+        // shown yet...
+        let pending: Vec<(String, Option<Vec<ColumnInfo>>)> = self.with_schema(key.as_deref(), |schema| {
+            let mut names: Vec<&String> = tables.iter().collect();
+            names.sort();
+            names.dedup();
+            names
+                .into_iter()
+                .filter_map(|name| {
+                    let table = schema.table(name)?;
+                    if !table.loaded {
+                        return Some((name.clone(), None));
+                    }
+                    table.columns.iter().any(crate::schema::needs_sample).then(|| (name.clone(), Some(table.columns.clone())))
+                })
+                .collect()
         });
-        for name in missing {
+        for (name, known) in pending {
             // Inside the session's transaction, so a single-connection database doesn't wait on it...
-            let details = self.in_transaction(crate::schema::table_details(key.as_deref(), &name)).await;
+            let details = match known {
+                None => self.in_transaction(crate::schema::table_details(key.as_deref(), &name)).await.map(|(columns, key)| (columns, Some(key))),
+                Some(mut columns) => {
+                    let connection = key.clone();
+                    let table = name.clone();
+                    self.in_transaction(async move {
+                        crate::schema::sample_instants(connection.as_deref(), &table, &mut columns).await;
+                        Ok(columns)
+                    })
+                    .await
+                    .map(|columns| (columns, None))
+                }
+            };
             let Ok((columns, primary_key)) = details else { continue };
             let update = |schema: &mut SchemaInfo| {
                 if let Some(table) = schema.tables.iter_mut().find(|table| table.name == name) {
                     table.columns.clone_from(&columns);
-                    table.primary_key.clone_from(&primary_key);
+                    if let Some(primary_key) = &primary_key {
+                        table.primary_key.clone_from(primary_key);
+                    }
                     table.loaded = true;
                 }
             };
@@ -336,9 +366,12 @@ impl State {
 
     /// Forget a connection's schema after a script changed it, as `create table` does: a named
     /// connection's is read again when next used, and the default one's tables are read again now,
-    /// each table's columns when next used.
+    /// each table's columns when next used, so the rest of the script sees the change. Once the
+    /// evaluation's transactions end, the session reads the schema again, as committed or rolled
+    /// back.
     #[cfg(feature = "database")]
     pub async fn forget_schema(&self, connection: Option<&str>) {
+        self.schema_changed.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(name) = self.connection_key(connection) {
             self.schemas.write().unwrap_or_else(PoisonError::into_inner).remove(&name);
             return;
@@ -546,6 +579,8 @@ impl Session {
             transactions: tokio::sync::Mutex::new(Vec::new()),
             #[cfg(feature = "database")]
             session_transactions: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(feature = "database")]
+            schema_changed: std::sync::atomic::AtomicBool::new(false),
             covered: guard::Covered::default(),
             #[cfg(feature = "database")]
             schemas: RwLock::new(BTreeMap::new()),
@@ -678,6 +713,14 @@ impl Session {
             let recorder = (mode == Mode::DryRun).then(|| crate::effects::Recorder::start(&self.state.config.dry_run_http)).flatten();
             let result = self.engine.eval(source, &settings).await;
             let abandoned = self.finish_transactions().await;
+            // The schema as the database has it now, committed or rolled back, with a `db.<table>`
+            // for each new table...
+            #[cfg(feature = "database")]
+            if self.state.schema_changed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                if let Err(error) = self.reload_schema().await {
+                    (self.state.log_sink)(LogLevel::Warn, format!("prybox couldn't read the schema again: {error:#}"));
+                }
+            }
             (result, abandoned, recorder.map(crate::effects::Recorder::finish))
         })
         .await;

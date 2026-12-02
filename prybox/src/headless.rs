@@ -122,9 +122,15 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
     let finished = Arc::new(AtomicBool::new(false));
     let over = Arc::clone(&finished);
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() && !over.load(Ordering::SeqCst) {
+        // Without a signal handler, there is nothing to listen for...
+        if tokio::signal::ctrl_c().await.is_err() {
+            return;
+        }
+        if !over.load(Ordering::SeqCst) {
             cancel.cancel();
-            let _ = tokio::signal::ctrl_c().await;
+            if tokio::signal::ctrl_c().await.is_err() {
+                return;
+            }
         }
         std::process::exit(i32::from(EXIT_CANCELLED));
     });

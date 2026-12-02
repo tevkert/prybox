@@ -2257,11 +2257,16 @@ async fn aggregates_read_the_rows_a_query_returns(app: Application) {
         await db.books.select("id").pluck("title"),
         await db.books.orderByRaw("pages desc").pluck("title"),
         await db.books.orderByRaw("pages DESC, title ASC").pluck("title"),
+        await db.books.join("users", "users.id", "=", "books.user_id").select("books.id", "users.name").orderBy("books.id").pluck("users.name"),
+        await db.books.selectRaw("title").orderBy("id").pluck("pages"),
         (await db.books.selectRaw("user_id, count(*) as n").groupBy("user_id").orderBy("n", "desc").get()).map(r => r.n),
     ]"#;
     assert_eq!(
         eval(&app, script).await,
-        json!([1142, 412, 1442, 0, null, 300, ["Dune", "Emma", "Ulysses"], ["Ulysses", "Dune", "Emma"], ["Ulysses", "Dune", "Emma"], [2, 1]])
+        json!([
+            1142, 412, 1442, 0, null, 300, ["Dune", "Emma", "Ulysses"], ["Ulysses", "Dune", "Emma"], ["Ulysses", "Dune", "Emma"],
+            ["Taylor", "Taylor", "Abigail"], [412, 300, 730], [2, 1]
+        ])
     );
     let (code, report) = pry_json(&app, r#"await db.books.groupBy("user_id").sum("pages")"#, &[]).await;
     assert_eq!(code, 1, "{report}");
@@ -2294,8 +2299,8 @@ async fn secret_columns_stay_secret_whatever_the_case(app: Application) {
     seed(&app).await;
     for script in [
         r#"await User.max("password")"#,
-        r#"await db.users.min("password")"#,
-        r#"await db.users.pluck("password")"#,
+        r#"await User.min("PASSWORD")"#,
+        r#"await User.pluck("password")"#,
         r#"await db.users.create({ name: "Plain", email: "plain@example.com", PASSWORD: "plaintext" })"#,
     ] {
         let (code, report) = pry_json(&app, script, &[]).await;
@@ -2377,6 +2382,40 @@ async fn scripts_pass_values_as_javascript_means_them(app: Application) {
     assert!(report["logs"].to_string().contains("Taylor"), "one object is one row: {report}");
 }
 
+#[test]
+fn an_endless_promise_chain_still_times_out() {
+    // The real binary, whose runtime the chain could starve where the test's didn't...
+    for prefix in ["", "(() => {})();", "(() => {})(); (() => {})(); (() => {})();"] {
+        let script = format!("{prefix} const f = () => Promise.resolve().then(f); f(); 42");
+        let (lines, code) = run_binary("chain", &["pry", "-e", &script, "--json", "--timeout", "0.5"], "", &[]);
+        assert_eq!(code, 0, "{lines:#?}");
+        assert_eq!(lines[0]["result"], json!(42), "{lines:#?}");
+    }
+    let (lines, code) =
+        run_binary("chain-throw", &["pry", "-e", "const f = () => { Promise.resolve().then(f) }; f(); throw new Error(\"boom\")", "--json", "--timeout", "0.5"], "", &[]);
+    assert_eq!(code, 1, "{lines:#?}");
+    assert_eq!(lines[0]["error"]["message"], json!("boom"), "the script's own error, not the timeout: {lines:#?}");
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn a_dry_run_schema_change_is_rolled_back_with_its_tables(app: Application) {
+    seed(&app).await;
+    let session = Session::start(&app, SessionOptions { mode: Mode::DryRun, ..SessionOptions::default() }).await.unwrap();
+    // MySQL and MariaDB commit before DDL, so a dry run refuses it there...
+    let driver = session.eval("await db.driver()").await.result.unwrap().to_json();
+    if !driver.as_str().is_some_and(|driver| driver.starts_with("MySQL") || driver.starts_with("MariaDB")) {
+        let renamed = session.eval(r#"await db.execute("alter table books rename to books_old"); await db.table("books_old").count()"#).await;
+        assert_eq!(renamed.result.unwrap(), Output::Value(json!(3)), "the rest of the script sees the change");
+        let count = session.eval("await db.books.count()").await;
+        assert_eq!(count.result.unwrap(), Output::Value(json!(3)), "the next input sees the rolled-back schema");
+    }
+
+    let session = Session::start(&app, SessionOptions::default()).await.unwrap();
+    session.eval(r#"await db.execute("create table notes (id integer primary key, body text)")"#).await.result.unwrap();
+    let proxied = session.eval(r#"await db.notes.count()"#).await;
+    assert_eq!(proxied.result.unwrap(), Output::Value(json!(0)), "a new table gets its db.<table>");
+}
+
 #[laravel::test(app = app::testing::create)]
 async fn a_result_stands_when_only_unawaited_work_is_cut_short(app: Application) {
     for script in [
@@ -2388,4 +2427,25 @@ async fn a_result_stands_when_only_unawaited_work_is_cut_short(app: Application)
         assert_eq!(report["result"], json!(42), "{script}: {report}");
         assert!(report["logs"].to_string().contains("didn't await was stopped by the timeout"), "{script}: {report}");
     }
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn sqlite_dates_compare_as_times_in_a_table_read_while_empty(app: Application) {
+    let session = Session::start(&app, SessionOptions::default()).await.unwrap();
+    session.eval("await db.books.count()").await.result.unwrap();
+    session
+        .eval(r#"const u = await User.create({ name: "T", email: "t@example.com", password: "secret" }); await Book.create({ user_id: u.id, title: "Dune", pages: 1 })"#)
+        .await
+        .result
+        .unwrap();
+    let script = r#"
+        const book = await db.books.first();
+        const day = book.created_at.slice(0, 10);
+        [
+            await db.books.where("created_at", book.created_at).count(),
+            await db.books.whereBetween("created_at", [`${day} 00:00:00`, `${day} 23:59:59`]).count(),
+        ]"#;
+    let result = session.eval(script).await.result.unwrap();
+    // The exact match holds on every driver; the day's range needs the stored format on SQLite...
+    assert_eq!(result, Output::Value(json!([1, 1])));
 }
