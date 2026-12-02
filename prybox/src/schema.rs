@@ -23,6 +23,23 @@ pub struct ColumnInfo {
     pub default: Option<String>,
     /// Whether the database assigns the column's value, as for an auto-incrementing key.
     pub auto_increment: bool,
+    /// On SQLite, which keeps dates as text, whether this date-time column holds instants as
+    /// laravel-rust writes them (`2026-12-02T19:06:49+00:00`) rather than as `2026-12-02 19:06:49`.
+    #[serde(skip)]
+    pub holds_instants: bool,
+}
+
+/// The type [`ColumnInfo::bind_type`] gives a SQLite date-time column whose values are instants as
+/// laravel-rust writes them (`2026-12-02T19:06:49+00:00`), so a script's date binds the same way.
+pub(crate) const SQLITE_INSTANTS: &str = "TIMESTAMP WITH TIME ZONE";
+
+impl ColumnInfo {
+    /// The type to bind a script's value with: SQLite's date-time text in the format the column
+    /// holds, and otherwise the column's own type.
+    #[must_use]
+    pub fn bind_type(&self) -> &str {
+        if self.holds_instants { SQLITE_INSTANTS } else { &self.type_name }
+    }
 }
 
 /// One table.
@@ -126,6 +143,7 @@ async fn try_introspect(connection: Option<&str>) -> laravel::Result<SchemaInfo>
 /// Fails when the database can't be read.
 #[cfg(feature = "database")]
 pub async fn table_details(connection: Option<&str>, table: &str) -> laravel::Result<(Vec<ColumnInfo>, Vec<String>)> {
+    let connection_name = connection;
     let connection = connect(connection)?;
     let columns = connection
         .schema()
@@ -138,8 +156,13 @@ pub async fn table_details(connection: Option<&str>, table: &str) -> laravel::Re
             nullable: column.nullable,
             default: column.default,
             auto_increment: column.auto_increment,
+            holds_instants: false,
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let mut columns = columns;
+    if connection.driver() == laravel::db::Driver::Sqlite {
+        sample_instants(connection_name, table, &mut columns).await;
+    }
     let primary_key = connection
         .schema()
         .indexes(table.to_owned())
@@ -149,4 +172,28 @@ pub async fn table_details(connection: Option<&str>, table: &str) -> laravel::Re
         .map(|index| index.columns)
         .unwrap_or_default();
     Ok((columns, primary_key))
+}
+
+/// Read one value of each SQLite date-time column, to learn whether it holds instants as
+/// laravel-rust's models write them, or civil date-times such as SQL's `CURRENT_TIMESTAMP`. An
+/// empty column keeps a script's text as written.
+#[cfg(feature = "database")]
+async fn sample_instants(connection: Option<&str>, table: &str, columns: &mut [ColumnInfo]) {
+    use laravel::db::col;
+
+    for column in columns.iter_mut() {
+        let kind = column.type_name.to_ascii_uppercase();
+        if !(kind.contains("DATETIME") || kind.contains("TIMESTAMP")) {
+            continue;
+        }
+        let mut query = laravel::db::table(table);
+        if let Some(name) = connection {
+            query = query.connection(name);
+        }
+        let name = column.name.as_str();
+        let sample = query.select([col(name)]).filter(col(name).is_not_null()).limit(1).into_query().select_one().await;
+        if let Ok(Some(row)) = sample {
+            column.holds_instants = row.try_get::<String>(0).is_ok_and(|text| text.contains('T') && text.parse::<laravel::time::Timestamp>().is_ok());
+        }
+    }
 }

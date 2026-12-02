@@ -191,8 +191,15 @@ fn config_value(state: &State, key: Option<&str>) -> Result<Json, HostError> {
 
     for section in crate::events::config_sections() {
         if let Some(debug) = (section.read)(&config) {
-            let mut json = crate::debug_json::parse(&debug).unwrap_or(Json::String(debug));
-            crate::debug_json::redact(&mut json);
+            // The app's own section hides secrets by its fields' names, so one prybox can't read
+            // field by field is hidden whole rather than shown as written...
+            let json = match crate::debug_json::parse(&debug) {
+                Some(mut json) => {
+                    crate::debug_json::redact(&mut json);
+                    json
+                }
+                None => Json::String("[hidden: prybox couldn't read this section's fields, so it can't tell which are secret]".into()),
+            };
             tree.insert(section.name.to_owned(), json);
         }
     }
@@ -330,15 +337,16 @@ async fn http(mode: guard::Mode, args: Args) -> Result<Json, HostError> {
         "DELETE" => client::delete(&url),
         other => return Err(HostError::new(format!("unsupported HTTP method `{other}`"))),
     };
-    for (name, value) in &headers {
-        let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
-        request = request.header(name, value);
-    }
     if !body.is_null() {
         request = match body {
             Json::String(text) => request.body(text.into_bytes(), "text/plain; charset=utf-8"),
             other => request.json(other),
         };
+    }
+    // After the body, whose own `Content-Type` a script's header replaces...
+    for (name, value) in &headers {
+        let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+        request = request.header(name, value);
     }
 
     let response = request.await.map_err(|error| HostError::new(format!("{error:#}")))?;

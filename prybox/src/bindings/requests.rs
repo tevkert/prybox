@@ -52,12 +52,17 @@ pub(crate) async fn call(state: &State, args: Args) -> Result<Json, HostError> {
     let effect = if matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) { Effect::Read } else { Effect::External };
     guard::check(state.mode(), effect, &format!("a {method} request to {uri}"))?;
 
-    let mut request = state.app.request(method.clone(), &uri);
-    for (name, value) in &options.headers {
-        if laravel::http::header::HeaderName::from_bytes(name.as_bytes()).is_err() || laravel::http::HeaderValue::from_str(value).is_err() {
-            return Err(HostError::kind("TypeError", format!("the header `{name}` isn't valid")));
+    // The test request panics on a URI it can't parse; a script gets a TypeError instead...
+    let mut built = None;
+    if !crate::panic_guard::passes(|| built = Some(state.app.request(method.clone(), &uri))) {
+        return Err(HostError::kind("TypeError", format!("`{uri}` isn't a valid URI; encode spaces and other special characters, as in encodeURIComponent")));
+    }
+    let mut request = built.expect("built when it passed");
+    if let Some(form) = &options.form {
+        let flat = form.as_object().is_some_and(|fields| fields.values().all(|value| !value.is_object() && !value.is_array()));
+        if !flat {
+            return Err(HostError::kind("TypeError", "a form is an object of plain values, such as { name: \"Ada\", age: 36 }"));
         }
-        request = request.header(name, value);
     }
     for (name, value) in &options.cookies {
         request = request.cookie(name, value);
@@ -68,6 +73,13 @@ pub(crate) async fn call(state: &State, args: Args) -> Result<Json, HostError> {
         (None, None, Some(body)) => request.body(body),
         (None, None, None) => request,
     };
+    // After the body, whose own `Content-Type` and `Accept` a script's headers replace...
+    for (name, value) in &options.headers {
+        if laravel::http::header::HeaderName::from_bytes(name.as_bytes()).is_err() || laravel::http::HeaderValue::from_str(value).is_err() {
+            return Err(HostError::kind("TypeError", format!("the header `{name}` isn't valid")));
+        }
+        request = request.header(name, value);
+    }
     if options.follow {
         request = request.follow_redirects();
     }

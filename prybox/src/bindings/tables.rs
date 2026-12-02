@@ -232,6 +232,39 @@ fn compare(expr: db::Expr, operator: &str, rhs: impl db::IntoExpr) -> Result<Con
     })
 }
 
+/// The names `as` gives in raw SQL, such as `n` in `"user_id, count(*) as n"`, so later clauses
+/// may use them.
+fn raw_aliases(sql: &str) -> Vec<String> {
+    let lower = sql.to_ascii_lowercase();
+    lower
+        .match_indices(" as ")
+        .filter_map(|(at, _)| {
+            let rest = sql[at + 4..].trim_start();
+            let name: String = rest
+                .trim_start_matches(['"', '`', '['])
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            (!name.is_empty()).then_some(name)
+        })
+        .collect()
+}
+
+/// `orderByRaw("pages desc")`: the SQL without its trailing direction, and that direction, since
+/// the query builder adds its own.
+fn raw_order(sql: &str) -> (&str, bool) {
+    let trimmed = sql.trim_end();
+    for (word, descending) in [("desc", true), ("asc", false)] {
+        if trimmed.len() > word.len() && trimmed[trimmed.len() - word.len()..].eq_ignore_ascii_case(word) {
+            let rest = &trimmed[..trimmed.len() - word.len()];
+            if rest.ends_with(char::is_whitespace) {
+                return (rest.trim_end(), descending);
+            }
+        }
+    }
+    (trimmed, false)
+}
+
 /// `"users.name as author"` as the column and its alias.
 fn split_alias(column: &str) -> (&str, Option<&str>) {
     let lower = column.to_ascii_lowercase();
@@ -275,7 +308,7 @@ impl Columns {
 
     fn type_of(&self, column: &str) -> Option<&str> {
         let bare = column.rsplit('.').next().unwrap_or(column);
-        self.table_of(column)?.column(bare).map(|column| column.type_name.as_str())
+        self.table_of(column)?.column(bare).map(crate::schema::ColumnInfo::bind_type)
     }
 
     fn check(&self, column: &str) -> Result<(), HostError> {
@@ -346,12 +379,16 @@ pub(crate) struct Compiled {
     builder: Builder,
     pub plan: Plan,
     table: Option<TableInfo>,
+    /// The connection the query runs on, or `None` for the default one.
+    connection: Option<String>,
     driver: db::Driver,
     pub constrained: bool,
     /// Whether the spec picks columns, which a model query can't do: a model needs every column.
     pub selected: bool,
     /// Whether the spec joins or groups, which only a table's rows can show.
     pub reshaped: bool,
+    /// The names a `select(..)` gives its values, with `*` for every column or raw SQL.
+    selection: Vec<String>,
     columns: Columns,
 }
 
@@ -371,6 +408,51 @@ impl Compiled {
 
     fn table_name(&self) -> String {
         self.table.as_ref().map_or_else(|| "the table".into(), |table| format!("`{}`", table.name))
+    }
+
+    /// The primary key, qualified by the table's name when the query joins others that may have a
+    /// column of the same name.
+    fn key(&self) -> String {
+        let key = self.table.as_ref().map_or("id", TableInfo::key);
+        match &self.table {
+            Some(table) if !self.columns.joined.is_empty() => format!("{}.{key}", table.name),
+            _ => key.to_owned(),
+        }
+    }
+
+    /// The query's own connection, for work outside its builder.
+    fn connection(&self) -> laravel::Result<db::AnyConnection> {
+        match &self.connection {
+            Some(name) => db::connection(name),
+            None => db::default_connection(),
+        }
+    }
+
+    /// A query on the same table and connection, without the clauses.
+    fn table_query(&self) -> Builder {
+        let mut builder = db::table(self.table_ident().as_str());
+        if let Some(name) = &self.connection {
+            builder = builder.connection(name.as_str());
+        }
+        builder
+    }
+
+    /// Refuse to read a model's secret column, such as a password hash, as `pluck` refuses.
+    fn check_not_secret(&self, state: &State, column: &str) -> Result<(), HostError> {
+        match super::models::secret_owner(state, self.connection.as_deref(), &self.table_ident(), column) {
+            Some(model) => Err(HostError::new(format!("`{}.{column}` is secret, so the `{}` model won't show it", self.table_ident(), model.name))),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A column's value as prybox shows any other, so laravel-rust's own aggregates can return a value
+/// of any type.
+struct Shown(Json);
+
+impl db::Decode for Shown {
+    fn decode(row: &db::AnyRow, index: usize) -> laravel::Result<Self> {
+        convert::column_to_json(row, index).map(Shown)
     }
 }
 
@@ -405,7 +487,7 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         }
         "table.find" => {
             let id = args.raw(1);
-            let key = compiled.table.as_ref().map_or("id", TableInfo::key).to_owned();
+            let key = compiled.key();
             let value = compiled.bind(&key, &id);
             first(state, compiled.builder.filter(col(&key).eq(value))).await
         }
@@ -418,13 +500,14 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         "table.pluck" => {
             let column: String = args.get(1)?;
             compiled.columns.check(&column)?;
-            // A query that selects already keeps its selection, as Laravel's `pluck` does, so its
+            compiled.check_not_secret(state, &column)?;
+            let name = column.rsplit('.').next().unwrap_or(&column).to_owned();
+            // A query whose selection has the column keeps it, as Laravel's `pluck` does, so its
             // aliases still work in `having`; the value comes from the row by name...
-            let selected = compiled.selected;
+            let selected = compiled.selected && compiled.selection.iter().any(|picked| picked == "*" || *picked == name || *picked == column);
             let query = if selected { compiled.builder.into_query() } else { compiled.builder.select([col(&column)]).into_query() };
             let rows = state.in_transaction(query.select()).await.map_err(laravel_error)?;
             let rows = convert::rows_to_json(&rows).map_err(laravel_error)?;
-            let name = column.rsplit('.').next().unwrap_or(&column).to_owned();
             Ok(Json::Array(
                 rows.as_array()
                     .into_iter()
@@ -441,19 +524,27 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
             let function: String = args.get(1)?;
             let column: String = args.get(2)?;
             compiled.columns.check(&column)?;
-            let expression = match function.as_str() {
-                "sum" => col(&column).sum(),
-                "avg" => col(&column).avg(),
-                "min" => col(&column).min(),
-                "max" => col(&column).max(),
+            compiled.check_not_secret(state, &column)?;
+            // Through laravel-rust's own aggregates, which read a limited, distinct, or grouped
+            // query as a derived table, and refuse a grouped one...
+            let temporal = compiled.column_type(&column).is_some_and(|kind| {
+                let kind = kind.to_ascii_uppercase();
+                kind.contains("TIME") || kind.contains("DATE")
+            });
+            let builder = compiled.builder;
+            let column = column.as_str();
+            let value = match function.as_str() {
+                // A sum of no rows is 0, as in Laravel.
+                "sum" => state.in_transaction(builder.sum::<Shown>(column)).await.map(|sum| sum.map_or(json!(0), |sum| sum.0)),
+                "avg" => state.in_transaction(builder.avg(column)).await.map(|avg| avg.map_or(Json::Null, convert::float)),
+                "min" => state.in_transaction(builder.min::<Shown>(column)).await.map(|min| min.map_or(Json::Null, |min| min.0)),
+                "max" => state.in_transaction(builder.max::<Shown>(column)).await.map(|max| max.map_or(Json::Null, |max| max.0)),
                 other => return Err(HostError::new(format!("unknown aggregate `{other}`"))),
             };
-            let query = compiled.builder.select([expression.alias("aggregate")]).into_query();
-            let row = state.in_transaction(query.select_one()).await.map_err(laravel_error)?;
-            match row {
-                None => Ok(Json::Null),
-                Some(row) => Ok(convert::row_to_json(&row).map_err(laravel_error)?["aggregate"].take()),
-            }
+            let value = value.map_err(laravel_error)?;
+            // An expression has no declared type, so a SQLite date reads as stored; show it as
+            // the column's rows show it...
+            Ok(if temporal { convert::instant(value) } else { value })
         }
         "table.toSql" => {
             let sql = compiled.builder.to_sql().map_err(laravel_error)?;
@@ -465,7 +556,7 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
             let rows: Vec<serde_json::Map<String, Json>> = args.get(1)?;
             guard::check(mode, Effect::DatabaseWrite, &format!("inserting into {}", compiled.table_name()))?;
             for row in &rows {
-                super::models::check_secret_columns(state, &compiled.table_ident(), row.keys())?;
+                super::models::check_secret_columns(state, compiled.connection.as_deref(), &compiled.table_ident(), row.keys())?;
             }
             if rows.is_empty() {
                 return Ok(json!(0));
@@ -482,6 +573,7 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
                     _ => groups.push((columns, vec![row])),
                 }
             }
+            let connection = compiled.connection().map_err(laravel_error)?;
             let builder = compiled.builder;
             let inserted = state
                 .in_transaction(async move {
@@ -489,7 +581,7 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
                         let (_, rows) = groups.pop().expect("one group");
                         return builder.insert(rows).await;
                     }
-                    db::transaction(async |_| {
+                    connection.transaction(async |_| {
                         let mut inserted = 0;
                         for (_, rows) in groups {
                             inserted += builder.insert(rows).await?;
@@ -505,17 +597,17 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         "table.create" => {
             let attributes: serde_json::Map<String, Json> = args.get(1)?;
             guard::check(mode, Effect::DatabaseWrite, &format!("creating a row in {}", compiled.table_name()))?;
-            super::models::check_secret_columns(state, &compiled.table_ident(), attributes.keys())?;
+            super::models::check_secret_columns(state, compiled.connection.as_deref(), &compiled.table_ident(), attributes.keys())?;
             create(state, &compiled, &attributes).await
         }
         "table.update" => {
             let changes: serde_json::Map<String, Json> = args.get(1)?;
             let everything: bool = args.get_or(2, false)?;
             guard::check(mode, Effect::DatabaseWrite, &format!("updating {}", compiled.table_name()))?;
-            super::models::check_secret_columns(state, &compiled.table_ident(), changes.keys())?;
+            super::models::check_secret_columns(state, compiled.connection.as_deref(), &compiled.table_ident(), changes.keys())?;
             require_constraint(&compiled, everything, "update", "updateAll")?;
             let mut values = values(&compiled, &changes, false)?;
-            if compiled.table.as_ref().is_some_and(|table| table.column("updated_at").is_some()) && !changes.contains_key("updated_at") {
+            if compiled.table.as_ref().is_some_and(|table| table.column("updated_at").is_some_and(is_timestamp)) && !changes.contains_key("updated_at") {
                 values = values.set("updated_at", db::Value::Timestamp(Some(laravel::now().timestamp())));
             }
             Ok(json!(state.in_transaction(compiled.builder.update(values)).await.map_err(laravel_error)?))
@@ -553,25 +645,44 @@ async fn first(state: &State, builder: Builder) -> Result<Json, HostError> {
 
 /// Insert one row and return it as the database stored it, with its key and defaults.
 async fn create(state: &State, compiled: &Compiled, attributes: &serde_json::Map<String, Json>) -> Result<Json, HostError> {
-    let key = compiled.table.as_ref().map_or("id", TableInfo::key).to_owned();
     let row = values(compiled, attributes, true)?;
-    let generated_key = !attributes.contains_key(&key)
-        && compiled.table.as_ref().and_then(|table| table.column(&key)).is_none_or(|column| column.auto_increment || is_integer(&column.type_name));
-
-    let id = if generated_key {
-        json!(state.in_transaction(compiled.builder.insert_get_id(row, &key)).await.map_err(laravel_error)?)
-    } else {
-        state.in_transaction(compiled.builder.insert(row)).await.map_err(laravel_error)?;
-        attributes.get(&key).cloned().unwrap_or(Json::Null)
+    // The primary key's columns, `id` when the schema doesn't say...
+    let keys: Vec<String> = match &compiled.table {
+        Some(table) => table.primary_key.clone(),
+        None => vec!["id".to_owned()],
+    };
+    let generated = match (keys.as_slice(), &compiled.table) {
+        ([key], _) if attributes.contains_key(key) => None,
+        ([key], None) => Some(key.clone()),
+        ([key], Some(table)) => table.column(key).filter(|column| column.auto_increment || is_integer(&column.type_name)).map(|_| key.clone()),
+        _ => None,
     };
 
-    if id.is_null() {
+    let found: Vec<(String, Json)> = if let Some(key) = generated {
+        let id = state.in_transaction(compiled.builder.insert_get_id(row, &key)).await.map_err(laravel_error)?;
+        vec![(key, json!(id))]
+    } else {
+        state.in_transaction(compiled.builder.insert(row)).await.map_err(laravel_error)?;
+        keys.iter().map_while(|key| attributes.get(key).filter(|value| !value.is_null()).map(|value| (key.clone(), value.clone()))).collect()
+    };
+
+    // Without the whole key, such as when the database generates a UUID, the row can't be found
+    // again: return what was written...
+    if found.is_empty() || found.len() != keys.len() {
         return Ok(Json::Object(attributes.clone()));
     }
-    let value = compiled.bind(&key, &id);
-    let table = compiled.table.as_ref().map_or_else(String::new, |table| table.name.clone());
-    let lookup = if table.is_empty() { compiled.builder.clone() } else { db::table(table.as_str()) };
-    first(state, lookup.filter(col(&key).eq(value))).await
+    let mut lookup = if compiled.table.is_some() { compiled.table_query() } else { compiled.builder.clone() };
+    for (key, value) in &found {
+        lookup = lookup.filter(col(key).eq(compiled.bind(key, value)));
+    }
+    first(state, lookup).await
+}
+
+/// Whether a column can hold the time `created_at` and `updated_at` are filled with: a date
+/// column, or text, but not a number such as a Unix time.
+fn is_timestamp(column: &crate::schema::ColumnInfo) -> bool {
+    let kind = column.type_name.to_ascii_uppercase();
+    !["INT", "NUMERIC", "DECIMAL", "REAL", "FLOAT", "DOUBLE", "BOOL"].iter().any(|number| kind.contains(number))
 }
 
 fn is_integer(type_name: &str) -> bool {
@@ -589,7 +700,7 @@ fn values(compiled: &Compiled, row: &serde_json::Map<String, Json>, inserting: b
     if inserting {
         if let Some(table) = &compiled.table {
             for stamp in ["created_at", "updated_at"] {
-                if table.column(stamp).is_some() && !row.contains_key(stamp) {
+                if table.column(stamp).is_some_and(is_timestamp) && !row.contains_key(stamp) {
                     values = values.set(stamp, db::Value::Timestamp(Some(laravel::now().timestamp())));
                 }
             }
@@ -639,7 +750,6 @@ pub(crate) async fn prepare(state: &State, spec: &Spec, model: Option<&crate::mo
 }
 
 pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::ModelOps>) -> Result<Compiled, HostError> {
-    let has_wheres = !spec.wheres.is_empty();
     // A model's queries run on the model's connection, as its own `query()` would...
     let connection_name: Option<String> = match model {
         Some(model) => model.connection.map(str::to_owned),
@@ -678,7 +788,7 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
             match selection {
                 Selected::Column(column) => columns.aliases.extend(split_alias(column).1.map(str::to_owned)),
                 Selected::Aggregate { alias, .. } => columns.aliases.extend(alias.clone()),
-                Selected::Raw { .. } => {}
+                Selected::Raw { raw: sql } => columns.aliases.extend(raw_aliases(sql)),
             }
         }
     }
@@ -715,14 +825,18 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
         builder = builder.filter(condition.clone());
     }
     let reshaped = !spec.joins.is_empty() || !spec.groups.is_empty() || !spec.havings.is_empty() || spec.distinct;
+    // Constrained by a condition that compiled, not by clauses: `where({})` adds none...
+    let constrained = condition.is_some() || !spec.scopes.is_empty();
     let mut compiled = Compiled {
         builder,
         plan: Plan { condition, scopes: spec.scopes.clone(), ..Plan::default() },
         table,
+        connection: connection_name.clone(),
         driver,
-        constrained: has_wheres || !spec.scopes.is_empty(),
+        constrained,
         selected: false,
         reshaped,
+        selection: Vec::new(),
         columns: columns.clone(),
     };
 
@@ -733,6 +847,8 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
             picked.push(match selection {
                 Selected::Column(column) => {
                     let (column, alias) = split_alias(column);
+                    let bare = column.rsplit('.').next().unwrap_or(column);
+                    compiled.selection.push(alias.unwrap_or(bare).to_owned());
                     if column != "*" && !column.ends_with(".*") {
                         columns.check(column)?;
                     }
@@ -742,6 +858,7 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
                     }
                 }
                 Selected::Aggregate { aggregate: function, column, alias } => {
+                    compiled.selection.extend(alias.clone());
                     if column != "*" {
                         columns.check(column)?;
                     }
@@ -751,7 +868,10 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
                         None => expr.into(),
                     }
                 }
-                Selected::Raw { raw: sql } => raw(sql).into(),
+                Selected::Raw { raw: sql } => {
+                    compiled.selection.push("*".to_owned());
+                    raw(sql).into()
+                }
             });
         }
         compiled.builder = compiled.builder.select(picked);
@@ -786,18 +906,43 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
             }
             Ok(None)
         };
+        // A value binds with the type of the column it compares to, as a `where` value does; a
+        // count compares to a number...
+        let bind = |column: &str, function: Option<&str>, value: &Json| match function {
+            Some("count" | "count_distinct") => convert::bind(value),
+            _ => convert::bind_for_column(value, columns.type_of(column), driver),
+        };
+        let selected_column = |name: &str| -> Option<(String, Option<String>)> {
+            spec.select.iter().flatten().find_map(|selection| match selection {
+                Selected::Aggregate { aggregate: function, column, alias: Some(alias) } if alias == name => {
+                    Some((column.clone(), Some(function.clone())))
+                }
+                Selected::Column(column) => match split_alias(column) {
+                    (column, Some(alias)) if alias == name => Some((column.to_owned(), None)),
+                    _ => None,
+                },
+                _ => None,
+            })
+        };
         let mut groups: Vec<Vec<Condition>> = Vec::new();
         for having in spec.havings {
             let condition = match (&having.raw, &having.aggregate, &having.column) {
                 (Some(sql), _, _) => Condition::from(raw(sql)),
                 (None, Some(spec), _) => {
-                    compare(aggregate(&spec.aggregate, &spec.column)?, &having.operator, convert::bind(&having.value))?
+                    if spec.column != "*" {
+                        columns.check(&spec.column)?;
+                    }
+                    let value = bind(&spec.column, Some(&spec.aggregate), &having.value);
+                    compare(aggregate(&spec.aggregate, &spec.column)?, &having.operator, value)?
                 }
                 (None, None, Some(column)) => match selected_as(column)? {
-                    Some(expr) => compare(expr, &having.operator, convert::bind(&having.value))?,
+                    Some(expr) => {
+                        let (source, function) = selected_column(column).unwrap_or_else(|| (column.clone(), None));
+                        compare(expr, &having.operator, bind(&source, function.as_deref(), &having.value))?
+                    }
                     None => {
                         columns.check(column)?;
-                        compare(col(column), &having.operator, convert::bind(&having.value))?
+                        compare(col(column), &having.operator, bind(column, None, &having.value))?
                     }
                 },
                 (None, None, None) => return Err(HostError::new("having(..) needs a column, an aggregate, or SQL")),
@@ -817,7 +962,11 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
     for order in spec.orders {
         let order = match (&order.raw, &order.column) {
             (Some(sql), _) => {
-                if order.direction == "desc" { raw(sql).desc() } else { raw(sql).asc() }
+                let (sql, descending) = match order.direction.as_str() {
+                    "" => raw_order(sql),
+                    direction => (sql.as_str(), direction == "desc"),
+                };
+                if descending { raw(sql).desc() } else { raw(sql).asc() }
             }
             (None, Some(column)) => {
                 columns.check(column)?;
@@ -1029,7 +1178,7 @@ impl laravel::db::FromRow for JsonRow {
 pub(crate) fn pages(compiled: Compiled, paging: crate::models::Paging, size: u64) -> crate::models::Pages {
     use futures_util::TryStreamExt as _;
     use crate::models::Paging;
-    let key = compiled.table.as_ref().map_or("id", TableInfo::key).to_owned();
+    let key = compiled.key();
     let rows = match paging {
         Paging::Offset => compiled.builder.chunk::<JsonRow>(size),
         Paging::Id => compiled.builder.chunk_by_id::<JsonRow>(size, key.as_str()),

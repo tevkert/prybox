@@ -333,12 +333,29 @@ impl State {
         self.ensure_tables(None, &names).await;
     }
 
-    /// Forget a named connection's schema, after a script changed it.
+    /// Forget a connection's schema after a script changed it, as `create table` does: a named
+    /// connection's is read again when next used, and the default one's tables are read again now,
+    /// each table's columns when next used.
     #[cfg(feature = "database")]
-    pub fn forget_schema(&self, connection: Option<&str>) {
+    pub async fn forget_schema(&self, connection: Option<&str>) {
         if let Some(name) = self.connection_key(connection) {
             self.schemas.write().unwrap_or_else(PoisonError::into_inner).remove(&name);
+            return;
         }
+        let Ok(fresh) = self.in_transaction(async { Ok(crate::schema::introspect(None).await) }).await else { return };
+        if fresh.error.is_some() {
+            return;
+        }
+        let mut schema = self.schema.write().unwrap_or_else(PoisonError::into_inner);
+        let tables = fresh
+            .tables
+            .into_iter()
+            .map(|mut table| {
+                table.proxy = schema.table(&table.name).and_then(|old| old.proxy.clone());
+                table
+            })
+            .collect();
+        schema.tables = tables;
     }
 
     /// In a dry run or a read-only one, open a transaction on connection `name` that the

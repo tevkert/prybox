@@ -102,7 +102,7 @@ await db.books.find(1)
 await db.books.where("pages", ">", 300).whereNull("published_at").orderBy("title", "desc").limit(10).get()
 await db.books.whereIn("id", [1, 2]).select("id", "title").first()
 await db.books.count()   .exists()   .pluck("title")   .sum("pages")   .toSql()
-await db.books.create({ user_id: 1, title: "Dune" })   // returns the stored row, timestamps filled in
+await db.books.create({ user_id: 1, title: "Dune" })   // returns the stored row, created_at/updated_at filled in
 await db.books.insert([{ .. }, { .. }])
 await db.books.where("id", 1).update({ title: "Dune" })   .delete()   .increment("pages", 5)   .decrement(..)
 await db.books.updateAll({ .. })   .deleteAll()            // explicit, because update()/delete() need a where
@@ -114,6 +114,9 @@ db.table("books")                                         // the same query, by 
 - **Reads:** `get()` (or `all()`), `first()`, `find(key)`, `findOrFail(key)`, `value(column)`, `pluck(column)`, `count()`, `exists()`, `doesntExist()`, `sum`, `avg`, `min`, `max`.
 - **Order and limits:** `orderBy(column, "desc")`, `orderByDesc`, `latest()`, `oldest()`, `limit` (or `take`), `offset` (or `skip`).
 - **`toSql()`** returns `{ sql, bindings }` without running anything.
+- **Timestamps.** `create` and `insert` fill `created_at` and `updated_at`, and `update` sets `updated_at`, when the table has those columns and they aren't numbers, as a model would. Laravel's `DB::table` doesn't; pass the column yourself to choose its value.
+- **`create`** finds the stored row again by its key. When the database generates a key that isn't a number, such as a UUID default, it can't, and returns the values you passed.
+- **Aggregates** run as Laravel's do: on a query with `limit`, `offset`, or `distinct`, `sum`, `avg`, `min`, and `max` read the rows the query returns, and on a grouped query they're refused (select the aggregate and `get()` each group instead). A `sum` of no rows is `0`.
 
 ## Conditions
 
@@ -124,7 +127,8 @@ await db.books.where("pages", ">", 300).orWhere("title", "Dune").get()     // an
 await db.books.where("pages", ">", 300).where(q => q.whereNull("isbn").orWhere("title", "Dune")).get()   // a group
 ```
 
-- `where(column, value)` and `where(column, operator, value)`, with the operators `=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`, `like`, and `not like`.
+- `where(column, value)` and `where(column, operator, value)`, with the operators `=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`, `like`, and `not like`. On PostgreSQL, laravel-rust makes `like` case-insensitive (`ilike`), as MySQL's usual collations are; Laravel's own `like` there is case-sensitive.
+- A `where` with nothing in it, such as `where({})`, adds no condition, so `update()` and `delete()` still refuse to run without one.
 - `whereNot`, `whereLike`, `whereIn`, `whereNotIn`, `whereNull`, `whereNotNull`, `whereBetween(column, [low, high])`.
 - Every `where` has an `or` twin: `orWhereIn`, `orWhereNull`, `orWhereBetween`, `orWhereLike`, and so on.
 - A callback makes a group, as in `where(q => ...)`.
@@ -148,7 +152,7 @@ await db.books.select("user_id").distinct().count()
 
 ## Raw fragments and raw SQL
 
-**Fragments.** `selectRaw`, `whereRaw`, `orWhereRaw`, `orderByRaw`, and `havingRaw` put SQL into a query as written. They take no bindings, so use them for expressions, not for values:
+**Fragments.** `selectRaw`, `whereRaw`, `orWhereRaw`, `orderByRaw`, and `havingRaw` put SQL into a query as written. They take no bindings, so use them for expressions, not for values. `orderByRaw("pages desc, title")` keeps the directions it's written with:
 
 ```js
 await db.books.selectRaw("count(*) as n").whereRaw("pages > 300").first()
@@ -162,6 +166,12 @@ await db.first("select title from books where id = ?", [2])
 await db.scalar("select count(*) from books")
 await db.execute("update books set pages = 0 where id = ?", [1])   // a write: refused in read-only
 ```
+
+Raw SQL binds a string as text and a number as a number, without knowing the column. MySQL and SQLite convert them; PostgreSQL doesn't, so cast there: `where at > ?::timestamptz`, `where id = ?::uuid`. The query builder (`db.books.where(..)`) knows each column's type and binds for it.
+
+**Values from the database.** Rows come back as JSON: integers too large for JavaScript as strings of digits, exact decimals as numbers when a double holds them and as strings otherwise, dates as ISO text (an instant ends in `Z`). Booleans follow each driver: a MySQL `tinyint(1)` reads as `true`/`false`, the same column on SQLite as `1`/`0`, unless it's declared `boolean`. PostgreSQL arrays, `inet`, `interval`, `money`, ranges, and geometric types read as `"<unsupported …>"`; select them as text (`tags::text`), and write them with raw SQL and a cast.
+
+**Dates on SQLite.** SQLite keeps dates as text, and laravel-rust writes an instant as `2026-12-02T19:06:49.473504+00:00`. For a column that holds instants like that, prybox binds a date string the same way, so `where("created_at", ">=", "2026-12-02 00:00:00")` compares as a time. A column that holds `2026-12-02 19:06:49`, as SQL's `CURRENT_TIMESTAMP` writes it, compares as written.
 
 **Schema.** `db.tables()` (also `prybox.tables()`), `db.columns("books")`, and `db.driver()`.
 
@@ -207,6 +217,7 @@ Models on another connection (`#[model(connection = "..")]`) work as usual. A `w
 
 ```js
 await cache.get("key")   cache.get("key", fallback)   cache.put("key", value, ttlSeconds)   cache.forget("key")   cache.has("key")
+// ttlSeconds defaults to 3600: laravel-rust's cache has no "forever"
 cache.store("redis").get("key")                    // another store
 
 await queue.dispatch("ReindexBook", { book_id: 1 }, { queue: "low", delay: 60 })

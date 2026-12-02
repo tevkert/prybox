@@ -61,7 +61,7 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
                 _ => {
                     let result = state.in_transaction(query.statement()).await.map_err(laravel_error)?;
                     // It may have changed the schema, as `create table` does...
-                    state.forget_schema(named.as_deref());
+                    state.forget_schema(named.as_deref()).await;
                     Ok(json!({
                         "rowsAffected": result.rows_affected(),
                         "lastInsertId": result.last_insert_id().ok().flatten(),
@@ -138,11 +138,12 @@ fn prepare(connection: &db::AnyConnection, sql: &str, params: &[Json]) -> Result
 /// Rewrite `?` placeholders outside strings and comments as `$1`, `$2`, ..., when there are
 /// exactly `count` of them and the SQL doesn't number its own.
 pub(crate) fn number_placeholders(sql: &str, count: usize) -> String {
-    if count == 0 || sql.contains("$1") {
+    if count == 0 {
         return sql.to_owned();
     }
 
     let mut positions = Vec::new();
+    let mut numbered = false;
     let bytes = sql.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -158,13 +159,21 @@ pub(crate) fn number_placeholders(sql: &str, count: usize) -> String {
                     i += 1;
                 }
             }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < bytes.len() && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'$' if bytes.get(i + 1).is_some_and(u8::is_ascii_digit) => numbered = true,
             b'?' => positions.push(i),
             _ => {}
         }
         i += 1;
     }
 
-    if positions.len() != count {
+    if numbered || positions.len() != count {
         return sql.to_owned();
     }
 
@@ -190,5 +199,7 @@ mod tests {
         assert_eq!(number_placeholders("select * from t where a = $1", 1), "select * from t where a = $1");
         // A JSON `?` operator next to placeholders: counts don't match, so leave the SQL alone...
         assert_eq!(number_placeholders("select data ? 'k' from t where a = ?", 1), "select data ? 'k' from t where a = ?");
+        assert_eq!(number_placeholders("select * from items where price = '$10' and id = ?", 1), "select * from items where price = '$10' and id = $1");
+        assert_eq!(number_placeholders("select /* why? */ * from t where a = ?", 1), "select /* why? */ * from t where a = $1");
     }
 }

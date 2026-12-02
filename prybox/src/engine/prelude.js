@@ -131,7 +131,12 @@
     return args.length === 1 ? args[0] : args;
   });
 
-  define('sleep', (ms) => new Promise((resolve) => call('sleep', ms).then(() => resolve())));
+  define('sleep', (ms = 0) => {
+    const millis = Number(ms);
+    if (Number.isNaN(millis)) return Promise.reject(new TypeError('sleep(ms) takes a number of milliseconds'));
+    // JSON has no Infinity; a number this large sleeps until the timeout just the same...
+    return call('sleep', millis === Infinity ? 1e300 : millis).then(() => undefined);
+  });
 
   // ---------------------------------------------------------------------------------------------
   // Fluent table queries: db.books.where('id', '>', 3).orderBy('title').limit(5).get()
@@ -206,6 +211,8 @@
       if (!(inner instanceof Query)) {
         throw new TypeError('a where(q => ...) callback must return the query it was given, as in q => q.where(..).orWhere(..)');
       }
+      // An empty group adds nothing, as in Laravel, so `where({})` leaves the query unconstrained.
+      if (!inner._spec.wheres.length) return this;
       return this._clause(boolean, { type: 'group', wheres: inner._spec.wheres });
     }
 
@@ -386,8 +393,10 @@
       return this._clause('or', { type: 'raw', sql: String(sql) });
     }
 
-    orderByRaw(sql, direction = 'asc') {
-      return this._with((s) => s.orders.push({ raw: String(sql), direction: String(direction).toLowerCase() }));
+    orderByRaw(sql, direction) {
+      const dir = direction === undefined ? '' : String(direction).toLowerCase();
+      if (dir !== '' && dir !== 'asc' && dir !== 'desc') throw new TypeError('orderByRaw direction must be `asc` or `desc`');
+      return this._with((s) => s.orders.push({ raw: String(sql), direction: dir }));
     }
 
     orderBy(column, direction = 'asc') {
@@ -1099,11 +1108,13 @@
   });
 
   if (features.includes('redis')) {
+    // An object or array stores as JSON, not as `[object Object]`...
+    const redisText = (value) => (value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value));
     define('redis', {
       command: (name, ...args) => call('redis.command', String(name), args.map(String)),
       get: (key) => call('redis.command', 'GET', [String(key)]),
       set: (key, value, ttlSeconds) =>
-        call('redis.command', 'SET', ttlSeconds ? [String(key), String(value), 'EX', String(ttlSeconds)] : [String(key), String(value)]),
+        call('redis.command', 'SET', ttlSeconds ? [String(key), redisText(value), 'EX', String(ttlSeconds)] : [String(key), redisText(value)]),
       del: (...keys) => call('redis.command', 'DEL', keys.map(String)),
       exists: (key) => call('redis.command', 'EXISTS', [String(key)]).then((n) => n > 0),
     });

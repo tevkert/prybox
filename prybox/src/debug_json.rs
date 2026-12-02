@@ -73,11 +73,13 @@ impl Reader<'_> {
     fn word(&mut self) -> Option<Json> {
         let start = self.at;
         while let Some(byte) = self.peek() {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-' | b'+') {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-' | b'+') || !byte.is_ascii() {
+                // A non-ASCII byte belongs to a token too, as in `500µs`...
                 self.at += 1;
-            } else if self.text[self.at..].starts_with(b"::") {
-                // A path, as in `Driver::Redis`; a lone `:` ends a field's name...
-                self.at += 2;
+            } else if byte == b':' && self.text.get(self.at + 1).is_some_and(|next| !next.is_ascii_whitespace()) {
+                // A path, as in `Driver::Redis`, or an address, as in `127.0.0.1:9000`; a field's
+                // name ends at a `:` and a space...
+                self.at += 1;
             } else {
                 break;
             }
@@ -198,7 +200,16 @@ impl Reader<'_> {
             match byte {
                 b'\'' => return Some(out),
                 b'\\' => out.push(self.escape()?),
-                _ => out.push(byte as char),
+                _ => {
+                    // A whole UTF-8 character, as in `'é'`...
+                    let start = self.at - 1;
+                    let mut end = self.at;
+                    while end < self.text.len() && (self.text[end] & 0b1100_0000) == 0b1000_0000 {
+                        end += 1;
+                    }
+                    out.push_str(std::str::from_utf8(&self.text[start..end]).ok()?);
+                    self.at = end;
+                }
             }
         }
     }
@@ -270,15 +281,25 @@ fn secret_name(name: &str) -> bool {
         .any(|word| name == *word || name.ends_with(&format!("_{word}")) || name.starts_with(&format!("{word}_")) || name.contains(&format!("_{word}_")))
 }
 
-/// `scheme://user:password@host` as `scheme://[redacted]@host`.
+/// Each `scheme://user:password@host` in `text` as `scheme://[redacted]@host`, or `None` when
+/// no URL has credentials.
 fn scrub_url(text: &str) -> Option<String> {
-    let scheme_end = text.find("://")? + 3;
-    let rest = &text[scheme_end..];
-    let at = rest.find('@')?;
-    if rest[..at].contains('/') {
-        return None;
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(found) = rest.find("://") {
+        out.push_str(&rest[..found + 3]);
+        rest = &rest[found + 3..];
+        // The credentials end at the host's `@`, before the path, query, or the next word...
+        let authority = rest.find(|c: char| matches!(c, '/' | '?' | '#' | '"' | ',') || c.is_whitespace()).unwrap_or(rest.len());
+        if let Some(at) = rest[..authority].rfind('@') {
+            out.push_str("[redacted]@");
+            rest = &rest[at + 1..];
+            changed = true;
+        }
     }
-    Some(format!("{}[redacted]@{}", &text[..scheme_end], &rest[at + 1..]))
+    out.push_str(rest);
+    changed.then_some(out)
 }
 
 #[cfg(test)]
@@ -300,6 +321,10 @@ mod tests {
             })
         );
         assert_eq!(parse("Thing { .. }").unwrap(), json!({}));
+        assert_eq!(
+            parse("Pay { bind: Some(127.0.0.1:9000), local: ::1, wait: 500µs, mark: 'é', key: Some(\"k\") }").unwrap(),
+            json!({ "bind": "127.0.0.1:9000", "local": "::1", "wait": "500µs", "mark": "é", "key": "k" })
+        );
         assert!(parse("Broken { a: ").is_none());
     }
 
@@ -309,6 +334,7 @@ mod tests {
             "api_key": "sk_live", "key": "k", "password": "p", "keyboard": "fine", "monkey": "fine",
             "nested": { "client_secret": "s", "url": "redis://user:pass@cache:6379/0", "plain": "https://example.com/a@b" },
             "token_ttl": 60, "missing_token": null,
+            "urls": "first https://example.com/x then redis://u:p@cache:6379",
         });
         redact(&mut value);
         assert_eq!(
@@ -317,6 +343,7 @@ mod tests {
                 "api_key": "[redacted]", "key": "[redacted]", "password": "[redacted]", "keyboard": "fine", "monkey": "fine",
                 "nested": { "client_secret": "[redacted]", "url": "redis://[redacted]@cache:6379/0", "plain": "https://example.com/a@b" },
                 "token_ttl": "[redacted]", "missing_token": null,
+                "urls": "first https://example.com/x then redis://[redacted]@cache:6379",
             })
         );
     }

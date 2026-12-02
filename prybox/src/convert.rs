@@ -62,7 +62,7 @@ fn raw_type(row: &AnyRow, index: usize) -> laravel::Result<Option<(String, Strin
 }
 
 /// One column's value as JSON.
-fn column_to_json(row: &AnyRow, index: usize) -> laravel::Result<Json> {
+pub(crate) fn column_to_json(row: &AnyRow, index: usize) -> laravel::Result<Json> {
     let Some((value_type, declared)) = raw_type(row, index)? else {
         return Ok(Json::Null);
     };
@@ -76,29 +76,33 @@ fn column_to_json(row: &AnyRow, index: usize) -> laravel::Result<Json> {
     }
 
     let kind = value_type.as_str();
-    let decoded = if kind.contains("INT") || kind == "YEAR" {
+    let decoded = if is_integer(kind) || kind == "YEAR" {
         if kind.contains("UNSIGNED") {
-            row.try_get::<u64>(index).map(Json::from)
+            row.try_get::<u64>(index).ok().map(Json::from)
         } else {
-            row.try_get::<i64>(index).map(Json::from)
+            row.try_get::<i64>(index).ok().map(Json::from)
         }
-    } else if matches!(kind, "REAL" | "FLOAT" | "FLOAT4" | "FLOAT8" | "DOUBLE" | "DOUBLE PRECISION") {
-        row.try_get::<f64>(index).map(float)
+    } else if matches!(kind, "FLOAT4" | "FLOAT") {
+        // A single-precision float prints as its shortest single-precision digits, not the
+        // double's `1.100000023841858`...
+        row.try_get::<f32>(index).ok().map(|value| value.to_string().parse::<f64>().map_or(Json::Null, float))
+    } else if matches!(kind, "REAL" | "FLOAT8" | "DOUBLE" | "DOUBLE PRECISION") {
+        row.try_get::<f64>(index).ok().map(float)
     } else if kind.contains("NUMERIC") || kind.contains("DECIMAL") {
-        row.try_get::<Decimal>(index).map(|decimal| decimal_json(&decimal.to_string()))
+        row.try_get::<Decimal>(index).ok().map(|decimal| decimal_json(&decimal.to_string()))
     } else if kind.starts_with("JSON") {
-        row.try_get::<Json>(index)
+        row.try_get::<Json>(index).ok()
     } else if kind == "UUID" {
-        row.try_get::<Uuid>(index).map(|uuid| Json::String(uuid.to_string()))
+        row.try_get::<Uuid>(index).ok().map(|uuid| Json::String(uuid.to_string()))
     } else if kind.contains("TIME") || kind.contains("DATE") {
-        Ok(temporal(row, index))
+        temporal(row, index)
     } else if kind.contains("BLOB") || kind.contains("BINARY") || kind == "BYTEA" {
-        row.try_get::<Vec<u8>>(index).map(bytes)
+        row.try_get::<Vec<u8>>(index).ok().map(bytes)
     } else {
-        row.try_get::<String>(index).map(Json::String)
+        row.try_get::<String>(index).ok().map(Json::String)
     };
 
-    let value = decoded.unwrap_or_else(|_| fallback(row, index, kind));
+    let value = decoded.unwrap_or_else(|| fallback(row, index, kind));
     // SQLite keeps dates as text; read an instant the way a model shows it, so a row and a
     // model print the same time the same way...
     if declared.contains("TIME") || declared.contains("DATE") {
@@ -111,33 +115,60 @@ fn column_to_json(row: &AnyRow, index: usize) -> laravel::Result<Json> {
     Ok(value)
 }
 
-fn float(value: f64) -> Json {
+/// Whether a column type is an integer type: `INT`, `BIGINT UNSIGNED`, `SERIAL`, but not
+/// `INTERVAL` or `POINT`.
+fn is_integer(kind: &str) -> bool {
+    (kind.contains("INT") && !kind.contains("INTERVAL") && !kind.contains("POINT")) || kind.contains("SERIAL")
+}
+
+/// Text holding an instant, as SQLite stores one (`2026-12-02T19:06:49.473504+00:00`), shown the
+/// way a model shows it (`2026-12-02T19:06:49.473504Z`); anything else as it is.
+pub(crate) fn instant(value: Json) -> Json {
+    match &value {
+        Json::String(text) => text.parse::<Timestamp>().map_or(value, |instant| Json::String(instant.to_string())),
+        _ => value,
+    }
+}
+
+pub(crate) fn float(value: f64) -> Json {
     Number::from_f64(value).map_or_else(|| Json::String(value.to_string()), Json::Number)
 }
 
 /// A decimal as a JSON number when a double holds it exactly enough, and as a string otherwise.
+/// Zeros that don't change the value, as in `1.5000`, don't count.
 fn decimal_json(text: &str) -> Json {
-    let digits = text.chars().filter(char::is_ascii_digit).count();
+    let unsigned = text.trim_start_matches('-');
+    let significant = if unsigned.contains('.') { unsigned.trim_end_matches('0').trim_end_matches('.') } else { unsigned };
+    let digits = significant.chars().filter(char::is_ascii_digit).skip_while(|digit| *digit == '0').count();
     match text.parse::<f64>() {
         Ok(value) if digits <= 15 => float(value),
         _ => Json::String(text.to_owned()),
     }
 }
 
-fn temporal(row: &AnyRow, index: usize) -> Json {
+/// A date or time as text: an instant as a model shows one, or a civil date, time, or date-time;
+/// `None` when none of those decodes it.
+fn temporal(row: &AnyRow, index: usize) -> Option<Json> {
     if let Ok(value) = row.try_get::<Timestamp>(index) {
-        return Json::String(value.to_string());
+        return Some(Json::String(value.to_string()));
     }
     if let Ok(value) = row.try_get::<DateTime>(index) {
-        return Json::String(value.to_string());
+        return Some(Json::String(value.to_string()));
     }
     if let Ok(value) = row.try_get::<Date>(index) {
-        return Json::String(value.to_string());
+        return Some(Json::String(value.to_string()));
     }
     if let Ok(value) = row.try_get::<Time>(index) {
-        return Json::String(value.to_string());
+        return Some(Json::String(value.to_string()));
     }
-    row.try_get::<String>(index).map_or(Json::Null, Json::String)
+    // A MySQL `TIME` is a duration, which can be negative or pass 24 hours...
+    #[cfg(feature = "database-mysql")]
+    if let AnyRow::MySql(row) = row {
+        if let Ok(value) = row.try_get::<laravel::db::sqlx::mysql::types::MySqlTime, _>(index) {
+            return Some(Json::String(value.to_string()));
+        }
+    }
+    row.try_get::<String>(index).ok().map(Json::String)
 }
 
 fn bytes(value: Vec<u8>) -> Json {
@@ -231,15 +262,28 @@ pub fn bind_for_column(value: &Json, column_type: Option<&str>, driver: Driver) 
         Json::Number(number) if is_decimal(kind) && driver == Driver::Postgres => {
             Decimal::from_str(&number.to_string()).map_or_else(|_| number_value(number), |d| Value::Decimal(Some(Cow::Owned(d))))
         }
+        // PostgreSQL won't compare a text column to a number, which MySQL and SQLite convert...
+        Json::Number(number) if driver == Driver::Postgres && is_text(kind) => Value::Text(Some(Cow::Owned(number.to_string()))),
         Json::Number(number) => number_value(number),
         // An integer too large for JavaScript arrives as its digits...
-        Json::String(text) if kind.contains("INT") || kind.contains("SERIAL") => {
-            text.parse::<i64>().map_or_else(|_| bind(value), |n| Value::BigInteger(Some(n)))
-        }
+        Json::String(text) if is_integer(kind) => text
+            .parse::<i64>()
+            .map(|n| Value::BigInteger(Some(n)))
+            .or_else(|_| text.parse::<u64>().map(|n| Value::UnsignedInteger(Some(n))))
+            .unwrap_or_else(|_| bind(value)),
         Json::String(text) if driver == Driver::Postgres => parse_for_postgres(text, kind),
+        // A SQLite column that holds instants as laravel-rust writes them, so a time compares
+        // with the stored text in the same format...
+        Json::String(text) if driver == Driver::Sqlite && kind == crate::schema::SQLITE_INSTANTS => {
+            parse_timestamp(text).map_or_else(|| bind(value), |timestamp| Value::Timestamp(Some(timestamp)))
+        }
         Json::String(text) => Value::Text(Some(Cow::Owned(text.clone()))),
         Json::Array(_) | Json::Object(_) => Value::json(value),
     }
+}
+
+fn is_text(kind: &str) -> bool {
+    kind.contains("CHAR") || kind.contains("TEXT")
 }
 
 fn is_decimal(kind: &str) -> bool {
@@ -249,7 +293,7 @@ fn is_decimal(kind: &str) -> bool {
 fn typed_null(kind: &str) -> Value<'static> {
     if kind.contains("BOOL") {
         Value::Boolean(None)
-    } else if kind.contains("INT") || kind.contains("SERIAL") {
+    } else if is_integer(kind) {
         Value::BigInteger(None)
     } else if kind.contains("REAL") || kind.contains("FLOAT") || kind.contains("DOUBLE") {
         Value::Double(None)
@@ -259,7 +303,7 @@ fn typed_null(kind: &str) -> Value<'static> {
         Value::Json(None)
     } else if kind == "UUID" {
         Value::Uuid(None)
-    } else if kind.contains("TIMESTAMPTZ") || kind.contains("WITH TIME ZONE") {
+    } else if is_instant(kind) {
         Value::Timestamp(None)
     } else if kind.contains("TIMESTAMP") || kind.contains("DATETIME") {
         Value::DateTime(None)
@@ -274,6 +318,11 @@ fn typed_null(kind: &str) -> Value<'static> {
     }
 }
 
+/// `timestamptz` and `timestamp with time zone`, but not `time with time zone`.
+fn is_instant(kind: &str) -> bool {
+    kind.contains("TIMESTAMPTZ") || (kind.contains("TIMESTAMP") && kind.contains("WITH TIME ZONE"))
+}
+
 fn parse_for_postgres(text: &str, kind: &str) -> Value<'static> {
     let parsed = if kind == "UUID" {
         Uuid::parse_str(text).ok().map(|uuid| Value::Uuid(Some(uuid)))
@@ -281,7 +330,7 @@ fn parse_for_postgres(text: &str, kind: &str) -> Value<'static> {
         Some(serde_json::from_str::<Json>(text).map_or_else(|_| Value::json(text), |json| Value::json(json)))
     } else if is_decimal(kind) {
         Decimal::from_str(text).ok().map(|decimal| Value::Decimal(Some(Cow::Owned(decimal))))
-    } else if kind.contains("TIMESTAMPTZ") || kind.contains("WITH TIME ZONE") {
+    } else if is_instant(kind) {
         parse_timestamp(text).map(|timestamp| Value::Timestamp(Some(timestamp)))
     } else if kind.contains("TIMESTAMP") {
         parse_datetime(text).map(|datetime| Value::DateTime(Some(datetime)))
@@ -349,7 +398,24 @@ mod tests {
     }
 
     #[test]
+    fn binds_by_column_kind() {
+        assert_eq!(bind_for_column(&Json::Null, Some("interval"), Driver::Postgres), Value::Text(None));
+        assert_eq!(bind_for_column(&Json::Null, Some("point"), Driver::Postgres), Value::Text(None));
+        assert_eq!(bind_for_column(&Json::Null, Some("time with time zone"), Driver::Postgres), Value::Time(None));
+        assert_eq!(bind_for_column(&Json::Null, Some("timestamp with time zone"), Driver::Postgres), Value::Timestamp(None));
+        assert_eq!(bind_for_column(&Json::from("18446744073709551615"), Some("bigint unsigned"), Driver::MySql), Value::UnsignedInteger(Some(u64::MAX)));
+        assert_eq!(bind_for_column(&Json::from(123), Some("character varying"), Driver::Postgres), Value::Text(Some(Cow::Owned("123".into()))));
+        assert_eq!(bind_for_column(&Json::from(123), Some("varchar"), Driver::Sqlite), Value::BigInteger(Some(123)));
+        assert!(matches!(bind_for_column(&Json::from("2026-12-02 10:00:00"), Some(crate::schema::SQLITE_INSTANTS), Driver::Sqlite), Value::Timestamp(Some(_))));
+        assert!(matches!(bind_for_column(&Json::from("2026-12-02 10:00:00"), Some("datetime"), Driver::Sqlite), Value::Text(Some(_))));
+    }
+
+    #[test]
     fn decimals_become_numbers_when_exact_enough() {
+        assert_eq!(decimal_json("1.5000000000000000"), Json::from(1.5));
+        assert_eq!(decimal_json("1.500000000000000000"), Json::from(1.5));
+        assert_eq!(decimal_json("-0.000125"), Json::from(-0.000125));
+        assert_eq!(decimal_json("100"), Json::from(100.0));
         assert_eq!(decimal_json("12.50"), Json::from(12.5));
         assert_eq!(decimal_json("12345678901234567890.1"), Json::from("12345678901234567890.1"));
     }

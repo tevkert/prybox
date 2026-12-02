@@ -109,16 +109,28 @@ fn require_constraint(ops: &ModelOps, constrained: bool, method: &str, alternati
     )))
 }
 
+/// The model that keeps `column` of `table` on `connection` secret, such as a `PasswordHash`, if
+/// any. Names match as the database matches them, ignoring case.
+pub(crate) fn secret_owner<'s>(state: &'s State, connection: Option<&str>, table: &str, column: &str) -> Option<&'s ModelOps> {
+    let bare = column.rsplit('.').next().unwrap_or(column).trim();
+    let connection = state.connection_key(connection);
+    state.models.iter().find(|model| {
+        model.table == table
+            && state.connection_key(model.connection) == connection
+            && model.secret_columns.iter().any(|secret| secret.eq_ignore_ascii_case(bare))
+    })
+}
+
 /// Refuse a table write to a column that a model keeps secret, such as a `PasswordHash`: through
 /// the table, the value would be stored as given, unhashed.
 pub(crate) fn check_secret_columns<'a>(
     state: &State,
+    connection: Option<&str>,
     table: &str,
     columns: impl IntoIterator<Item = &'a String>,
 ) -> Result<(), HostError> {
-    let Some(model) = state.models.iter().find(|model| model.table == table) else { return Ok(()) };
     for column in columns {
-        if model.secret_columns.contains(&column.as_str()) {
+        if let Some(model) = secret_owner(state, connection, table, column) {
             return Err(HostError::new(format!(
                 "`{table}.{column}` is a secret column of the `{}` model (hashed or encrypted), so the raw table won't write it as plain text; use {}.create(..) or a {} record's .update(..)",
                 model.name, model.name, model.name

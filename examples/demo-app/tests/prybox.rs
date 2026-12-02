@@ -2210,3 +2210,119 @@ async fn tables_live_on_db_and_models_are_the_only_capitalized_globals(app: Appl
         "db.books is the raw table, User the model; db's own methods keep their names"
     );
 }
+
+// -------------------------------------------------------------------------------------------------
+// Bindings: the final review's reproductions
+// -------------------------------------------------------------------------------------------------
+
+#[laravel::test(app = app::testing::create)]
+async fn an_empty_where_still_needs_a_where(app: Application) {
+    seed(&app).await;
+    for script in [
+        "const filters = {}; await db.books.where(filters).delete()",
+        "await db.books.where(q => q).update({ pages: 2 })",
+        "await Book.where({}).delete()",
+    ] {
+        let (code, report) = pry_json(&app, script, &[]).await;
+        assert_eq!(code, 1, "{script}: {report}");
+        assert!(report["error"]["message"].as_str().unwrap().contains("without a where"), "{script}: {report}");
+    }
+    assert_eq!(eval(&app, "await db.books.count()").await, json!(3));
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn raw_table_writes_stay_on_their_connection(app: Application) {
+    seed(&app).await;
+    let script = format!(
+        r#"{CREATE_EVENTS};
+        const reporting = db.connection("reporting");
+        const created = await reporting.events.create({{ name: "signup" }});
+        let error = null;
+        try {{ await reporting.events.insert([{{ name: "kept?" }}, {{ id: created.id, name: "duplicate" }}]); }} catch (e) {{ error = e.name; }}
+        [created.name, error, await reporting.events.pluck("name")]"#
+    );
+    assert_eq!(eval(&app, &script).await, json!(["signup", "Error", ["signup"]]), "the failed insert rolled back on its own connection");
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn aggregates_read_the_rows_a_query_returns(app: Application) {
+    seed(&app).await;
+    let script = r#"[
+        await db.books.orderBy("pages", "desc").limit(2).sum("pages"),
+        await db.books.limit(2).orderBy("id").max("pages"),
+        await db.books.latest().sum("pages"),
+        await db.books.where("pages", ">", 10000).sum("pages"),
+        await db.books.where("pages", ">", 10000).max("pages"),
+        await Book.orderBy("pages").limit(1).sum("pages"),
+        await db.books.select("id").pluck("title"),
+        await db.books.orderByRaw("pages desc").pluck("title"),
+        await db.books.orderByRaw("pages DESC, title ASC").pluck("title"),
+        (await db.books.selectRaw("user_id, count(*) as n").groupBy("user_id").orderBy("n", "desc").get()).map(r => r.n),
+    ]"#;
+    assert_eq!(
+        eval(&app, script).await,
+        json!([1142, 412, 1442, 0, null, 300, ["Dune", "Emma", "Ulysses"], ["Ulysses", "Dune", "Emma"], ["Ulysses", "Dune", "Emma"], [2, 1]])
+    );
+    let (code, report) = pry_json(&app, r#"await db.books.groupBy("user_id").sum("pages")"#, &[]).await;
+    assert_eq!(code, 1, "{report}");
+    assert!(report["error"]["message"].as_str().unwrap().contains("grouped"), "{report}");
+    let (code, report) = pry_json(&app, r#"await db.books.groupBy("user_id").having(db.count("nope"), ">", 0).get()"#, &[]).await;
+    assert_eq!(code, 1, "{report}");
+    assert!(report["error"]["message"].as_str().unwrap().contains("has no column `nope`"), "{report}");
+    let joined = r#"const seen = []; await db.books.join("users as u", "u.id", "books.user_id").select("books.id", "u.name").chunkById(2, rows => { seen.push(rows.length); }); seen"#;
+    assert_eq!(eval(&app, joined).await, json!([2, 1]));
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn sqlite_dates_compare_as_times(app: Application) {
+    seed(&app).await;
+    let script = r#"
+        const book = await db.books.orderBy("id").first();
+        const day = book.created_at.slice(0, 10);
+        [
+            await db.books.where("created_at", book.created_at).count(),
+            await Book.where("created_at", book.created_at).count(),
+            await db.books.whereBetween("created_at", [`${day} 00:00:00`, `${day} 23:59:59`]).count(),
+            await db.books.where("created_at", ">=", `${day} 00:00:00`).count(),
+            (await db.books.min("created_at")).endsWith("Z"),
+        ]"#;
+    assert_eq!(eval(&app, script).await, json!([1, 1, 3, 3, true]));
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn secret_columns_stay_secret_whatever_the_case(app: Application) {
+    seed(&app).await;
+    for script in [
+        r#"await User.max("password")"#,
+        r#"await db.users.min("password")"#,
+        r#"await db.users.pluck("password")"#,
+        r#"await db.users.create({ name: "Plain", email: "plain@example.com", PASSWORD: "plaintext" })"#,
+    ] {
+        let (code, report) = pry_json(&app, script, &[]).await;
+        assert_eq!(code, 1, "{script}: {report}");
+        assert!(report["error"]["message"].as_str().unwrap().contains("secret"), "{script}: {report}");
+    }
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn create_handles_composite_keys_and_new_tables(app: Application) {
+    seed(&app).await;
+    let script = r#"
+        await db.execute("create table book_tag (book_id integer not null, tag_id integer not null, primary key (book_id, tag_id))");
+        await db.execute("create table notes (body text not null, stamp bigint)");
+        [
+            await db.table("book_tag").create({ book_id: 1, tag_id: 2 }),
+            await db.table("book_tag").count(),
+            await db.table("notes").create({ body: "hi" }),
+        ]"#;
+    assert_eq!(eval(&app, script).await, json!([{ "book_id": 1, "tag_id": 2 }, 1, { "body": "hi" }]));
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn bad_requests_and_arguments_are_type_errors(app: Application) {
+    for script in [r#"await app.get("/api/books?q=hello world")"#, r#"await app.request("POST", "/api/books", { form: { a: { nested: 1 } } })"#, r#"await sleep("soon")"#] {
+        let (code, report) = pry_json(&app, script, &[]).await;
+        assert_eq!(code, 1, "{script}: {report}");
+        assert_eq!(report["error"]["name"], json!("TypeError"), "{script}: {report}");
+    }
+}

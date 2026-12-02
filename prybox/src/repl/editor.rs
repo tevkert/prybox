@@ -567,6 +567,7 @@ mod tests {
             nullable: false,
             default: None,
             auto_increment: false,
+            holds_instants: false,
         };
         CompletionData {
             globals: vec![
