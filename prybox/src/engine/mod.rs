@@ -306,6 +306,7 @@ pub struct Engine {
     runtime: AsyncRuntime,
     context: AsyncContext,
     interrupt: Arc<Interrupt>,
+    host: Arc<dyn Host>,
 }
 
 impl fmt::Debug for Engine {
@@ -397,7 +398,7 @@ impl Engine {
         .await;
         loaded.map_err(EvalError::Engine)?;
 
-        Ok(Self { runtime, context, interrupt })
+        Ok(Self { runtime, context, interrupt, host })
     }
 
     /// Evaluate `source` as a script with top-level `await`, and return its last expression's
@@ -424,23 +425,14 @@ impl Engine {
 
         // The script, then whatever it started without awaiting, which finishes now, under this
         // evaluation's mode and within its time, as Node would before exiting...
-        let run = async {
-            let result = self.evaluate(source).await;
-            self.settle().await;
-            result
+        let deadline = settings.timeout.map(|limit| tokio::time::Instant::now() + limit);
+        let stopped = |stop: Stop| match (stop, settings.timeout) {
+            (Stop::Deadline, Some(limit)) => EvalError::Timeout(limit),
+            _ => EvalError::Cancelled,
         };
-        let evaluation = async {
-            match settings.timeout {
-                Some(limit) => match tokio::time::timeout(limit, run).await {
-                    Ok(result) => result,
-                    Err(_) => Err(EvalError::Timeout(limit)),
-                },
-                None => run.await,
-            }
-        };
-        let result = tokio::select! {
-            result = evaluation => result,
-            () = cancelled => Err(EvalError::Cancelled),
+        let (result, settled) = match within(deadline, cancelled.as_mut(), self.evaluate(source)).await {
+            Ok(result) => (result, within(deadline, cancelled.as_mut(), self.settle()).await),
+            Err(stop) => (Err(stopped(stop)), Ok(())),
         };
         let timed_out = self.interrupt.fired.load(Ordering::SeqCst);
         let was_cancelled = self.interrupt.cancelled.load(Ordering::SeqCst);
@@ -450,6 +442,13 @@ impl Engine {
         match (result, settings.timeout) {
             (Err(EvalError::Thrown { .. }), _) if was_cancelled => Err(EvalError::Cancelled),
             (Err(EvalError::Thrown { .. }), Some(limit)) if timed_out => Err(EvalError::Timeout(limit)),
+            // The script's own value was ready; only what it didn't await was cut short, as a
+            // losing `sleep` in a `Promise.race` would be. The value stands...
+            (Ok(output), _) if settled.is_err() || timed_out || was_cancelled => {
+                let why = if was_cancelled || settled == Err(Stop::Cancelled) { "cancelled" } else { "the timeout" };
+                self.host.log(LogLevel::Warn, format!("work the script didn't await was stopped by {why}; the result is the script's own"));
+                Ok(output)
+            }
             (result, _) => result,
         }
     }
@@ -546,6 +545,31 @@ impl Engine {
     /// Run the garbage collector.
     pub async fn collect_garbage(&self) {
         self.runtime.run_gc().await;
+    }
+}
+
+/// What stopped an evaluation before its work was done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    Deadline,
+    Cancelled,
+}
+
+/// Run `work` until it ends, the deadline passes, or a cancel comes.
+async fn within<T>(
+    deadline: Option<tokio::time::Instant>,
+    cancelled: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, Stop> {
+    let bounded = async {
+        match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, work).await.map_err(|_| Stop::Deadline),
+            None => Ok(work.await),
+        }
+    };
+    tokio::select! {
+        result = bounded => result,
+        () = cancelled => Err(Stop::Cancelled),
     }
 }
 

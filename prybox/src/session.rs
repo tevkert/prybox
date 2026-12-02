@@ -743,8 +743,13 @@ impl Session {
                 let index = transactions.len();
                 for (_, sql) in teardowns.iter().filter(|(at, _)| *at == index) {
                     let undone = guard::internal(transaction.query(laravel::db::sqlx::AssertSqlSafe(sql.clone())).statement()).await;
-                    if let Err(error) = undone {
-                        (self.state.log_sink)(LogLevel::Error, format!("prybox: `{sql}` failed: {error:#}"));
+                    // A statement a timeout or Ctrl+C cancelled leaves its connection broken,
+                    // which laravel then discards, settings and all: nothing to report...
+                    match undone {
+                        Err(error) if !format!("{error:#}").to_ascii_lowercase().contains("cancel") => {
+                            (self.state.log_sink)(LogLevel::Error, format!("prybox: `{sql}` failed: {error:#}"));
+                        }
+                        _ => {}
                     }
                 }
                 teardowns.retain(|(at, _)| *at != index);

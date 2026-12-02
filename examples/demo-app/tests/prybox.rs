@@ -2376,3 +2376,16 @@ async fn scripts_pass_values_as_javascript_means_them(app: Application) {
     assert_eq!(code, 0, "{report}");
     assert!(report["logs"].to_string().contains("Taylor"), "one object is one row: {report}");
 }
+
+#[laravel::test(app = app::testing::create)]
+async fn a_result_stands_when_only_unawaited_work_is_cut_short(app: Application) {
+    for script in [
+        r#"await Promise.race([db.scalar("select 42"), sleep(5000).then(() => { throw new Error("late") })])"#,
+        "const f = () => Promise.resolve().then(f); f(); 42",
+    ] {
+        let (code, report) = pry_json(&app, script, &["--timeout", "0.5"]).await;
+        assert_eq!(code, 0, "{script}: {report}");
+        assert_eq!(report["result"], json!(42), "{script}: {report}");
+        assert!(report["logs"].to_string().contains("didn't await was stopped by the timeout"), "{script}: {report}");
+    }
+}

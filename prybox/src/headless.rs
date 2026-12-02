@@ -11,6 +11,7 @@
 //!   [`EXIT_TIMEOUT`].
 
 use std::io::IsTerminal as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -115,16 +116,19 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
     // Ctrl+C cancels the script, so it still ends with its envelope and exit code 130; a second
     // one leaves at once...
     // The watcher runs on its own task, as the REPL's does, so it interrupts a busy loop too...
+    // Once the run is over, such as while the database pool shuts down, Ctrl+C leaves at once:
+    // listening for it replaced the default, so the watcher stays to the end...
     let cancel = session.cancel_handle();
-    let watcher = tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
+    let finished = Arc::new(AtomicBool::new(false));
+    let over = Arc::clone(&finished);
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() && !over.load(Ordering::SeqCst) {
             cancel.cancel();
+            let _ = tokio::signal::ctrl_c().await;
         }
-        if tokio::signal::ctrl_c().await.is_ok() {
-            std::process::exit(i32::from(EXIT_CANCELLED));
-        }
+        std::process::exit(i32::from(EXIT_CANCELLED));
     });
-    let _stop_watching = AbortOnDrop(watcher);
+    let _finished = SetOnDrop(finished);
 
     if let Some(error) = session.schema().error {
         console.verbose(format!("prybox couldn't read the database schema, so `db.<table>` queries are off: {error}"));
@@ -211,11 +215,12 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
 }
 
 /// Stops a task when dropped, on every way out of a function.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+/// Sets its flag when the run it guards ends, however it ends.
+struct SetOnDrop(Arc<AtomicBool>);
 
-impl Drop for AbortOnDrop {
+impl Drop for SetOnDrop {
     fn drop(&mut self) {
-        self.0.abort();
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 
