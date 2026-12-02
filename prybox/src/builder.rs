@@ -182,9 +182,9 @@ impl PryboxBuilder {
 
     /// Let scripts dispatch `J` by name, as in `queue.dispatch("ReindexBook", { book_id: 1 })`.
     ///
-    /// You rarely need this: `prybox::jobs!()` in the module that declares your jobs (which
-    /// `cargo prybox install` adds) finds every `#[job]` there. Use `with_job` for a job outside
-    /// that module. It's built from the script's JSON with `serde`, so it must implement
+    /// You rarely need this: `prybox::discover!()` (which `cargo prybox install` adds) finds every
+    /// `#[job]` the crate root can name. Use `with_job` for one it can't, such as a job in another
+    /// crate. It's built from the script's JSON with `serde`, so it must implement
     /// `Deserialize`. A job registered here replaces a discovered job of the same name.
     pub fn with_job<J>(mut self) -> Self
     where
@@ -243,9 +243,8 @@ impl PryboxBuilder {
 
     /// Expose a value under `config("key")`, computed from the application's configuration.
     ///
-    /// prybox exposes a curated set of framework settings that hold no secrets, such as
-    /// `app.env` and `database.default`. Laravel's `Config` is typed rather than a key-value
-    /// map, so add your own sections' values here.
+    /// `config()` already shows every framework section and the app's own `Section`s, with
+    /// secrets hidden. Use this for a value worth computing, or for a section without `Debug`.
     pub fn with_config_value<F>(mut self, key: impl Into<String>, value: F) -> Self
     where
         F: Fn(&Config) -> Json + Send + Sync + 'static,

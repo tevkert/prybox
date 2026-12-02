@@ -1,15 +1,17 @@
 //! Production safety guardrails: read-only and dry-run modes, and the audit hook.
 //!
-//! Three layers keep a `--read-only` session from changing data:
+//! Four layers keep a `--read-only` session from changing data:
 //!
-//! 1. Every framework binding that writes (table proxy writes, `db.execute`, cache writes, queue
+//! 1. Every framework binding that writes (raw table writes, `db.execute`, cache writes, queue
 //!    dispatch, storage writes, `artisan`, mutating `.with_fn` functions) refuses to run.
 //! 2. A database guard, registered once per application with
 //!    [`DatabaseManager::before_executing`](laravel::db::DatabaseManager::before_executing),
 //!    rejects any write statement and any read that isn't plainly a read (such as
 //!    `DELETE ... RETURNING` run through `db.query`). It only applies inside a prybox evaluation,
 //!    through a task-local, so the rest of the application is unaffected.
-//! 3. Each evaluation runs inside a database transaction that always rolls back.
+//! 3. Where the database can, it enforces read-only itself: `SET TRANSACTION READ ONLY` on
+//!    PostgreSQL, `PRAGMA query_only` on SQLite.
+//! 4. Each evaluation runs inside a database transaction that always rolls back.
 //!
 //! `--dry-run` drops the first two layers for database writes: writes run, so the script can see
 //! their effect, and the transaction rolls them back at the end. Side effects a database

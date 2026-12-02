@@ -32,7 +32,7 @@ pub struct PryArgs {
     #[arg(short = 'e', long = "execute", value_name = "CODE", conflicts_with = "file")]
     pub execute: Option<String>,
 
-    /// Print the result as JSON on stdout, and errors as JSON on stderr.
+    /// Print one JSON object on stdout, whether the script succeeds or fails.
     #[arg(long)]
     pub json: bool,
 

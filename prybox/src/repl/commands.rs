@@ -13,7 +13,7 @@ use crate::session::Session;
 /// Every slash command, with its help.
 pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/help", "show commands and the scripting API"),
-    ("/tables", "list the database's tables and their proxies"),
+    ("/tables", "list the database's tables, as db.<table> queries"),
     ("/schema", "show a table's columns: /schema books"),
     ("/models", "list the models scripts can use, such as User"),
     ("/fns", "list the functions scripts can call, with their parameters"),
@@ -132,7 +132,7 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
                         })
                         .collect();
                     let title = match &table.proxy {
-                        Some(proxy) => format!("{} (as {proxy})", table.name),
+                        Some(query) => format!("{} ({query})", table.name),
                         None => table.name.clone(),
                     };
                     println!("{}", palette::KEY.paint(title));

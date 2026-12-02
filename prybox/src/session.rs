@@ -524,7 +524,7 @@ impl Session {
             .await
             .map_err(|error| laravel::Error::msg(error.to_string()))?;
 
-        // Models before table proxies, so `User` is the model even if a table is named `user`...
+        // Models first, then each table's query on `db`, such as `db.users`...
         #[cfg(feature = "database")]
         {
             let models: Vec<Json> = self

@@ -1,0 +1,155 @@
+# Production
+
+prybox is part of the binary you deploy, so `./app pry` works on the server with no Rust compiler. Like any run of prybox, it boots the app in its own process, against the app's real database, cache, and queue. It isn't attached to the running server: a singleton's state starts fresh, and nothing the server holds in memory is visible.
+
+This page covers what keeps a session from doing damage, and how to configure it.
+
+- [Modes](#modes)
+- [What read-only doesn't cover](#what-read-only-doesnt-cover)
+- [Production starts read-only](#production-starts-read-only)
+- [How read-only is enforced](#how-read-only-is-enforced)
+- [Transaction control and DDL](#transaction-control-and-ddl)
+- [Timeouts reach the server](#timeouts-reach-the-server)
+- [Connections a mode covers](#connections-a-mode-covers)
+- [Starting is one query](#starting-is-one-query)
+- [Audit log](#audit-log)
+- [Configuration](#configuration)
+- [Bugs in app code](#bugs-in-app-code)
+
+## Modes
+
+A session runs in one of three modes. Choose one with `--read-only` (or `--ro`), `--dry-run`, or `--write`, or in the REPL with `/ro`, `/dry`, and `/write`.
+
+- **normal:** scripts may change anything.
+- **`--dry-run`:** database writes run, so the script sees their effect, and then roll back. Side effects a database transaction can't undo are refused.
+- **`--read-only`:** database writes are refused, and so are prybox's own write operations. Each input runs in a transaction that rolls back.
+
+| | normal | `--dry-run` | `--read-only` |
+| --- | --- | --- | --- |
+| Database reads | ✓ | ✓ | ✓ |
+| Database writes (models, `db.<table>`, `db.execute`) | ✓ | run, then **rolled back** | **refused** |
+| `queue.dispatch` | ✓ | discarded by the rollback | refused |
+| Cache and storage writes, `http` writes, `queue.dispatchSync`, `artisan` | ✓ | refused | refused |
+| `events.dispatch`, `notify` (sent now) | ✓ | refused | refused |
+| `notify(.., { queue: true })` | ✓ | discarded by the rollback | refused |
+| Your functions and methods, unless marked `read_only` | ✓ | refused | refused |
+| Functions and methods marked `read_only`, `.with_read_fn` | ✓ | ✓ (database writes rolled back) | ✓ (database writes refused) |
+| `app.get(..)` to your routes | ✓ | runs; database writes **refused** | runs; database writes **refused** |
+| `app.post(..)` and other methods | ✓ | refused | refused |
+| `http.get(..)`, `cache.get(..)`, redis reads | ✓ | ✓ | ✓ |
+
+With `--json`, a refusal is a `ReadOnlyError` or a `DryRunError`, and the exit code is 3. See [Agents](agents.md#exit-codes).
+
+## What read-only doesn't cover
+
+Read-only is about the database. It refuses database writes and prybox's own write operations (cache, storage, queue, `http` writes, `artisan`, events, notifications), and rolls back each input's transaction.
+
+It can't stop app code from calling outside services. Code prybox lets run in read-only can still send mail, call HTTP APIs, or write files:
+
+- a `GET` route handler run with `app.get(..)`;
+- a function or method marked `#[prybox::expose(read_only)]`, or registered with `.with_read_fn`;
+- `http.get(..)` itself, which sends a real request.
+
+The database guard still refuses that code's database writes. Mark a function `read_only` only when everything it does is safe to repeat.
+
+A dry run has the same gap for writes it allows: model writes roll back, but a model hook's side effects outside the database (and `at_dispatch` listeners) still happen.
+
+## Production starts read-only
+
+When `APP_ENV` is `production`, a session refuses writes unless you pass `--write` (or type `/write` in the REPL). A script or an agent pointed at production can't change data by accident.
+
+- In the REPL, the banner says `This is production.`, and the prompt shows `production` on the right.
+- Choose another start with `.production_mode(..)`, such as `Mode::DryRun` or `Mode::Normal`. `.default_mode(..)` sets the start for other environments.
+- `--serve` follows the same rule, and a request can't loosen it. See [`--serve`](agents.md#one-session-many-scripts---serve).
+
+## How read-only is enforced
+
+Read-only mode has four layers:
+
+1. **Bindings** that write refuse to run.
+2. **A database guard** (`DatabaseManager::before_executing`, scoped to prybox evaluations) rejects any statement that isn't plainly a read, so `db.query("delete ... returning *")` is caught too. It only applies inside a prybox evaluation, so the rest of the app is unaffected.
+3. **The database itself** enforces it where it can. PostgreSQL makes the transaction read-only (`SET TRANSACTION READ ONLY`), and SQLite turns on `PRAGMA query_only`. MySQL and MariaDB can't change a transaction that has begun, so there the other layers do the work.
+4. **Every evaluation runs in a transaction that always rolls back.** A script that catches a refusal and carries on still leaves no trace.
+
+## Transaction control and DDL
+
+In read-only and dry-run sessions, a statement that would end the session's transaction (`BEGIN`, `START`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, `END`, `ABORT`) is refused. Use `db.transaction(..)` instead.
+
+On MySQL and MariaDB, a dry run also refuses DDL and the other statements those databases commit the transaction before running (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `RENAME`, `LOCK`, `GRANT`, ...), because the dry run couldn't roll them back.
+
+## Timeouts reach the server
+
+`--timeout <seconds>` cancels a script that runs too long, with exit code 124. `.default_timeout(..)` sets one for every session.
+
+In read-only and dry-run sessions, the timeout also becomes the database's own statement limit:
+
+- `statement_timeout` on PostgreSQL;
+- `max_execution_time` on MySQL, which limits `SELECT`s;
+- `max_statement_time` on MariaDB.
+
+A slow query then stops on the server, not just in prybox. In normal mode there's no session transaction to scope the limit to, so only the script stops.
+
+## Connections a mode covers
+
+Both modes cover every database connection.
+
+- **Read-only:** the database guard runs for all of them.
+- **Dry-run:** it opens a rollback transaction on several kinds of connection, each inside the last, so Laravel's queries join the right one:
+  - the default connection;
+  - each model's `#[model(connection = "..")]`;
+  - the connections the script names (`db.connection("reporting")`);
+  - the connections the session used before.
+
+  A dry-run write on any other connection is refused, never kept. That only happens when app code writes to a connection the session has never seen. Using that connection before any `db.transaction(..)` covers it.
+
+Requests to your routes run in a context of their own, outside the session's transactions. So read-only and dry-run sessions refuse a handler's database writes rather than roll them back. On a database with a single connection, such as in-memory SQLite, a read-only or dry-run session's transaction holds that connection, so the request waits for it.
+
+## Starting is one query
+
+A session reads the database's table names when it starts. It reads a table's columns and key the first time a script uses that table, including tables a query joins or follows with `whereHas`. So startup stays fast against a large remote database. The REPL reads the rest in the background, for completion.
+
+If the schema can't be read, the session still starts, without `db.<table>` queries, and says why.
+
+## Audit log
+
+In production, prybox appends each evaluation (its code, mode, user, origin, duration, and outcome) as one JSON line to `storage/logs/prybox.log`, with nothing printed to the terminal. Other environments record nothing. Choose differently with `.audit_log(..)`:
+
+- `AuditLog::File(path)` writes to a file of your choice, in every environment. A relative path is relative to the app's directory.
+- `AuditLog::Tracing` sends events through your app's log channels, with the target `prybox::audit`. They reach Laravel Cloud's Logs page, but with the default stderr channel they also print beside the REPL.
+- `AuditLog::Off` disables the log.
+
+`.on_audit(..)` hooks run in addition. The origin says where a script came from: `repl`, `execute` (`-e`), `file`, `stdin`, `describe`, or `serve`.
+
+## Configuration
+
+`prybox::Prybox::provider()` registers prybox with its defaults. To configure it, build the provider instead:
+
+```rust
+use std::time::Duration;
+
+use prybox::{AuditLog, Mode, Prybox};
+use serde_json::json;
+
+providers.add(
+    Prybox::configure()
+        .command_name("tinker")                       // `./app tinker`
+        .production_mode(Mode::DryRun)                // read-only by default; `--write` opts in
+        .default_mode(Mode::Normal)                   // other environments
+        .default_timeout(Duration::from_secs(60))
+        .with_job::<ReindexBook>()                    // only for a job discover!() can't name; needs Deserialize
+        .with_fn("reparseBook", |app, args| async move { Ok(json!({ "ok": true })) })
+        .with_read_fn("bookStats", |app, args| async move { Ok(json!({})) }) // allowed in read-only
+        .with_config_value("services.stripe.mode", |config| json!("live"))
+        .audit_log(AuditLog::Tracing)                 // default: a JSON-lines file in production
+        .on_audit(|event| { /* send it anywhere else */ })
+        .history_file("/var/app/.prybox_history")     // the REPL's history
+        .memory_limit(512 * 1024 * 1024)              // the JavaScript heap, 1 GiB by default
+        .build(),
+);
+```
+
+See [Your code in scripts](your-code.md) for `with_fn`, `with_job`, and `with_config_value`.
+
+## Bugs in app code
+
+A panic in app code a script calls (an exposed function, a model hook, a job) becomes a `PanicError` the script can catch, naming the file and line. The session keeps going, with its variables intact, and `--json` output stays exactly one JSON object.

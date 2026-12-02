@@ -196,11 +196,11 @@ struct AggregateSpec {
     column: String,
 }
 
-/// SQL a script wrote, as the query builder's raw fragment. Scripts already run any SQL through
-/// `db.query`, and the session's guards check every statement, raw or not.
+/// SQL a script wrote, as the query builder's raw fragment, through `db::raw!`'s documented form
+/// for SQL built at run time. Scripts already run any SQL through `db.query`, and the session's
+/// guards check every statement, raw or not.
 fn raw(sql: &str) -> db::Raw {
-    use laravel::db::sqlx::SqlSafeStr as _;
-    db::Raw::__verbatim(laravel::db::sqlx::AssertSqlSafe(sql.to_owned()).into_sql_str())
+    db::raw!(laravel::db::sqlx::AssertSqlSafe(sql.to_owned()))
 }
 
 /// `count(column)` and its siblings, on the query builder's own expressions.

@@ -395,7 +395,7 @@ fn model_methods(scan: &Scan, model: &Model, models: &[String]) -> syn::Result<M
                 return Ok(false);
             }
             if !reaches(&method.vis, *depth) {
-                refuse(&method.vis, "scripts reach only methods `prybox::models!()`'s module can call; make it `pub`")?;
+                refuse(&method.vis, "scripts reach only methods the crate root can call; make it `pub`")?;
                 return Ok(false);
             }
             if !signature.generics.params.is_empty() {
@@ -1151,7 +1151,7 @@ struct DiscoveredParams {
     params: Vec<TokenStream2>,
 }
 
-/// The parameters of a method found by `discover!()` or `models!()`, or `None` when a script
+/// The parameters of a method `discover!()` found, on a service or a model, or `None` when a script
 /// can't fill them and the method isn't marked (a marked one gets an error instead).
 ///
 /// Types are inferred from the call, never written out, because they may not be in scope where

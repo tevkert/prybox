@@ -21,7 +21,10 @@ Usage: cargo prybox install [OPTIONS]
 
 It adds the `prybox` dependency, with the same database, redis, and s3 features as the
 app's `laravel-rust` dependency, and registers prybox's service provider where the app calls
-`Application::configure()`. Running it again changes nothing.
+`Application::configure()`. It adds `prybox::discover!();` to `src/lib.rs` (or `src/main.rs`),
+which makes the app's models, jobs, services, events, and notifications available to scripts,
+and writes an agent skill to `.agents/skills/prybox/SKILL.md`. Running it again changes
+nothing, except to refresh a skill it wrote for an older version.
 
 Options:
       --manifest-path <PATH>  The app's Cargo.toml (default: the one for the current directory)

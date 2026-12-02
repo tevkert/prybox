@@ -907,7 +907,7 @@
     }
 
     increment() {
-      throw new TypeError('use .update({ column: value }) on a model, or the table proxy\'s .increment(..)');
+      throw new TypeError('use .update({ column: value }) on a model, or the raw table\'s .increment(..), as in db.books.where(..).increment(..)');
     }
 
     decrement() {

@@ -5,8 +5,8 @@
 //! - stdout gets the value of the script's last expression (and its `console.log` lines). With
 //!   `--json`, stdout gets exactly one JSON object: `{"v": 1, "ok": true, "result": ..., "logs": [...],
 //!   "mode": ..., "durationMs": ...}`.
-//! - stderr gets errors. With `--json`, a failure writes one JSON object to stderr instead:
-//!   `{"ok": false, "error": {"name", "message", "stack"}, ...}`, and nothing to stdout.
+//! - stderr gets errors. With `--json`, a failure is one JSON object on stdout too, as success is:
+//!   `{"v": 1, "ok": false, "error": {"name", "message", "stack"}, ...}`.
 //! - The exit code says what happened: [`EXIT_OK`], [`EXIT_ERROR`], [`EXIT_GUARD`], or
 //!   [`EXIT_TIMEOUT`].
 

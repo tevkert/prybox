@@ -114,7 +114,7 @@ pub(crate) fn check_secret_columns<'a>(
     for column in columns {
         if model.secret_columns.contains(&column.as_str()) {
             return Err(HostError::new(format!(
-                "`{table}.{column}` is a secret column of the `{}` model (hashed or encrypted), so the table proxy won't write it as plain text; use {}.create(..) or a {} record's .update(..)",
+                "`{table}.{column}` is a secret column of the `{}` model (hashed or encrypted), so the raw table won't write it as plain text; use {}.create(..) or a {} record's .update(..)",
                 model.name, model.name, model.name
             )));
         }

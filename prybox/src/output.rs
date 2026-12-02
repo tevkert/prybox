@@ -12,7 +12,7 @@ use crate::engine::{EvalError, Output};
 pub mod palette {
     use nu_ansi_term::Color;
 
-    /// Framework globals and table proxies.
+    /// Framework globals and models.
     pub const ACCENT: Color = Color::Fixed(110);
     /// JSON object keys and table headers.
     pub const KEY: Color = Color::Fixed(110);
