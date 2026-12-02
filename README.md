@@ -436,6 +436,22 @@ cargo test --workspace        # unit tests plus the integration suite in example
 cd examples/demo-app && cargo run -- migrate && cargo run -- pry
 ```
 
+The integration suite also runs against PostgreSQL, MySQL, and MariaDB: start one, and point the demo's default connection at it.
+
+```shell
+docker run -d --rm --name prybox-pg -e POSTGRES_PASSWORD=prybox -e POSTGRES_DB=prybox -p 55432:5432 postgres:16-alpine
+DB_CONNECTION=pgsql DATABASE_URL=postgres://postgres:prybox@127.0.0.1:55432/prybox \
+  cargo test -p demo-app --features postgres --test prybox
+
+docker run -d --rm --name prybox-mysql -e MYSQL_ROOT_PASSWORD=prybox -e MYSQL_DATABASE=prybox -p 53306:3306 mysql:8.4
+DB_CONNECTION=mysql DATABASE_URL=mysql://root:prybox@127.0.0.1:53306/prybox \
+  cargo test -p demo-app --features mysql --test prybox
+
+docker run -d --rm --name prybox-mariadb -e MARIADB_ROOT_PASSWORD=prybox -e MARIADB_DATABASE=prybox -p 53307:3306 mariadb:11
+DB_CONNECTION=mariadb DATABASE_URL=mariadb://root:prybox@127.0.0.1:53307/prybox \
+  cargo test -p demo-app --features mysql --test prybox
+```
+
 ## License
 
 MIT

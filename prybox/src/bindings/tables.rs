@@ -694,10 +694,10 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
         columns: columns.clone(),
     };
 
-    if let Some(selections) = spec.select {
+    if let Some(selections) = &spec.select {
         compiled.selected = true;
         let mut picked: Vec<db::Selection> = Vec::with_capacity(selections.len());
-        for selection in &selections {
+        for selection in selections {
             picked.push(match selection {
                 Selected::Column(column) => {
                     let (column, alias) = split_alias(column);
@@ -734,6 +734,26 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
         compiled.builder = compiled.builder.group_by(spec.groups.iter().map(|column| col(column)));
     }
     if !spec.havings.is_empty() {
+        // `having("books", ..)` on a selected name means the selection itself: PostgreSQL, unlike
+        // SQLite and MySQL, doesn't let `having` use a select's aliases...
+        let selected_as = |name: &str| -> Result<Option<db::Expr>, HostError> {
+            for selection in spec.select.iter().flatten() {
+                match selection {
+                    Selected::Aggregate { aggregate: function, column, alias: Some(alias) } if alias == name => {
+                        return aggregate(function, column).map(Some);
+                    }
+                    Selected::Column(column) => {
+                        if let (column, Some(alias)) = split_alias(column) {
+                            if alias == name {
+                                return Ok(Some(col(column)));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(None)
+        };
         let mut groups: Vec<Vec<Condition>> = Vec::new();
         for having in spec.havings {
             let condition = match (&having.raw, &having.aggregate, &having.column) {
@@ -741,10 +761,13 @@ pub(crate) fn compile(state: &State, spec: Spec, model: Option<&crate::models::M
                 (None, Some(spec), _) => {
                     compare(aggregate(&spec.aggregate, &spec.column)?, &having.operator, convert::bind(&having.value))?
                 }
-                (None, None, Some(column)) => {
-                    columns.check(column)?;
-                    compare(col(column), &having.operator, convert::bind(&having.value))?
-                }
+                (None, None, Some(column)) => match selected_as(column)? {
+                    Some(expr) => compare(expr, &having.operator, convert::bind(&having.value))?,
+                    None => {
+                        columns.check(column)?;
+                        compare(col(column), &having.operator, convert::bind(&having.value))?
+                    }
+                },
                 (None, None, None) => return Err(HostError::new("having(..) needs a column, an aggregate, or SQL")),
             };
             match (having.boolean, groups.last_mut()) {

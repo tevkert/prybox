@@ -13,6 +13,12 @@ path = "src/lib.rs"
 name = "demo-app"
 path = "src/main.rs"
 
+[features]
+# The demo runs on SQLite. These add a driver so the tests can run against another database:
+# `DATABASE_URL=postgres://.. cargo test -p demo-app --features postgres`.
+postgres = ["laravel-rust/database-postgres", "prybox/database-postgres"]
+mysql = ["laravel-rust/database-mysql", "prybox/database-mysql"]
+
 [dependencies]
 laravel-rust = { version = "0.1.4", default-features = false, features = ["database-sqlite"] }
 prybox = { path = "../../prybox", features = ["database-sqlite"] }

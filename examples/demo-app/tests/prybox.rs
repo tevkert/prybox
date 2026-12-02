@@ -231,7 +231,7 @@ async fn values_are_bound_as_parameters(app: Application) {
     // ...and identifiers are quoted in the generated SQL...
     let sql = eval(&app, r#"await Books.where("title", "Dune").orderBy("id").limit(1).toSql()"#).await;
     let text = sql["sql"].as_str().unwrap();
-    assert!(text.contains('?') && !text.contains("Dune"), "the value is a placeholder: {text}");
+    assert!((text.contains('?') || text.contains("$1")) && !text.contains("Dune"), "the value is a placeholder: {text}");
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -495,7 +495,8 @@ async fn raw_queries_and_transactions(app: Application) {
 
     assert_eq!(eval(&app, "(await db.tables()).includes('books')").await, json!(true));
     assert_eq!(eval(&app, "(await db.columns('books')).map(c => c.name).includes('title')").await, json!(true));
-    assert_eq!(eval(&app, "await db.driver()").await, json!("SQLite"));
+    let driver = eval(&app, "await db.driver()").await;
+    assert!(["SQLite", "PostgreSQL", "MySQL", "MariaDB"].contains(&driver.as_str().unwrap()), "{driver}");
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -503,7 +504,7 @@ async fn config_routes_artisan_crypt_and_hash(app: Application) {
     seed(&app).await;
 
     assert_eq!(eval(&app, r#"await config("app.env")"#).await, json!("testing"));
-    assert_eq!(eval(&app, r#"await config("database.default")"#).await, json!("sqlite"));
+    assert_eq!(eval(&app, r#"await config("database.default")"#).await, eval(&app, "(await db.connections()).default").await);
     assert_eq!(eval(&app, r#"await config("demo.greeting")"#).await, json!("hello from the demo app"));
     assert!(eval(&app, "await config()").await["app"]["name"].is_string());
     assert_eq!(eval(&app, r#"await config("app.key")"#).await, json!("[redacted]"), "secrets aren't exposed");
@@ -869,7 +870,7 @@ async fn services_macro_finds_container_services(app: Application) {
     assert_eq!(eval(&app, r#"await Catalog.search("u")"#).await, json!(["Dune", "Ulysses"]));
     assert_eq!(eval(&app, r#"await Catalog.search("u", 1)"#).await, json!(["Dune"]));
     assert_eq!(eval(&app, "await Catalog.searches()").await, json!(2), "the container's singleton");
-    eval(&app, "await Library.lend(1)").await;
+    eval(&app, "await Library.lend((await Book.first()).id)").await;
     assert_eq!(eval(&app, "await Catalog.loanCount()").await, json!(1), "Inject<T> parameters resolve, with their type inferred");
 
     let (code, report) = pry_json(&app, r#"await Catalog.check("")"#, &[]).await;
@@ -1330,11 +1331,12 @@ async fn pages_stream_records_and_rows(app: Application) {
         const authors = [];
         await User.with("books").orderBy("id").chunk(1, async ([user]) => { authors.push([user.name, user.books.length]); });
         const stopped = await Book.chunkById(1, async () => false);
-        [ids.map(([id]) => id), ids.every(([, kind]) => kind === "function"), firstTwo, authors, stopped]
+        const newestFirst = await Book.orderBy("id", "desc").pluck("id");
+        [JSON.stringify(ids.map(([id]) => id)) === JSON.stringify(newestFirst), ids.every(([, kind]) => kind === "function"), firstTwo, authors, stopped]
     "#;
     assert_eq!(
         eval(&app, script).await,
-        json!([[3, 2, 1], true, ["Dune", "Emma"], [["Taylor", 2], ["Abigail", 1]], false])
+        json!([true, true, ["Dune", "Emma"], [["Taylor", 2], ["Abigail", 1]], false])
     );
 
     let (code, report) = pry_json(&app, "await Books.chunk(2, () => {})", &[]).await;
@@ -1388,7 +1390,7 @@ async fn requests_reach_the_apps_routes_in_process(app: Application) {
         const missing = await app.get("/nope");
         [
             [books.status, books.ok, books.body, books.headers["content-type"]],
-            [me.status, me.body, byKey.body],
+            [me.status, me.body.name, me.body.id === taylor.id, byKey.body.id === taylor.id],
             [created.status, created.body.title, (await Book.where("title", "Children of Dune").first()).user_id === taylor.id],
             [invalid.status, invalid.error],
             [missing.status, missing.ok],
@@ -1398,7 +1400,7 @@ async fn requests_reach_the_apps_routes_in_process(app: Application) {
         eval(&app, script).await,
         json!([
             [200, true, ["Dune", "Emma", "Ulysses"], "application/json"],
-            [200, { "id": 1, "name": "Taylor" }, { "id": 1, "name": "Taylor" }],
+            [200, "Taylor", true, true],
             [201, "Children of Dune", true],
             [422, "The title field is required."],
             [404, false],
@@ -1476,7 +1478,7 @@ async fn events_dispatch_by_name_to_their_listeners(app: Application) {
         await events.dispatch("BookPublished", { book: dune });          // a record for a model field
         await events.dispatch("BookPublished", { book: (await Book.where("title", "Emma").first()).id });
         await events.dispatch("ReindexRequested", { book_ids: [dune.id] });   // a Deserialize event
-        [await Book.whereNotNull("published_at").pluck("title"), (await Book.find(dune.id)).reindex_count]
+        [await Book.whereNotNull("published_at").orderBy("id").pluck("title"), (await Book.find(dune.id)).reindex_count]
     "#;
     assert_eq!(eval(&app, script).await, json!([["Dune", "Emma"], 1]), "the listeners ran");
 
@@ -1508,7 +1510,7 @@ async fn notifications_send_or_queue_by_name(app: Application) {
         const dune = await Book.where("title", "Dune").first();
         [
             await taylor.notify("ReadingReminder", { book: dune }),
-            await notify([taylor, 2], "ReadingReminder", { book: dune.id }),
+            await notify([taylor, (await User.where("name", "Abigail").first()).id], "ReadingReminder", { book: dune.id }),
             await notify(taylor, "ReadingReminder", { book: dune }, { queue: true }),
             await db.scalar("select count(*) from jobs"),
         ]
@@ -1524,7 +1526,7 @@ async fn notifications_send_or_queue_by_name(app: Application) {
 
     let (code, _) = pry_json(&app, r#"await notify(1, "ReadingReminder", { book: 1 })"#, &["--dry-run"]).await;
     assert_eq!(code, 3, "sending mail can't be rolled back");
-    let (code, report) = pry_json(&app, r#"await notify(1, "ReadingReminder", { book: 1 }, { queue: true }); await db.scalar("select count(*) from jobs")"#, &["--dry-run"]).await;
+    let (code, report) = pry_json(&app, r#"await notify(await User.first(), "ReadingReminder", { book: await Book.first() }, { queue: true }); await db.scalar("select count(*) from jobs")"#, &["--dry-run"]).await;
     assert_eq!(
         (code, report["result"].clone()),
         (0, json!(1)),
@@ -1572,7 +1574,8 @@ async fn table_queries_join_and_group(app: Application) {
 
     let sql = eval(&app, r#"(await Books.join("users", "users.id", "books.user_id").groupBy("users.name").toSql()).sql"#).await;
     let sql = sql.as_str().unwrap();
-    assert!(sql.contains("inner join `users` on `users`.`id` = `books`.`user_id`") && sql.contains("group by `users`.`name`"), "{sql}");
+    let sql = sql.replace(['`', '"'], "");
+    assert!(sql.contains("inner join users on users.id = books.user_id") && sql.contains("group by users.name"), "{sql}");
 
     for (script, expected) in [
         (r#"await Books.join("users", "users.id", "books.nope").get()"#, "`books` has no column `nope`"),
@@ -1616,7 +1619,7 @@ async fn config_shows_every_section_without_secrets(app: Application) {
     }
     let script = r#"[
         await config("database.connections.reporting.max_connections"),
-        await config("database.connections.sqlite.source"),
+        await config(`database.connections.${await config("database.default")}.source`),
         await config("cache.default"),
         await config("payments"),
         typeof (await config("mail.mailers")),
