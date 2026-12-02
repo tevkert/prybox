@@ -79,7 +79,7 @@ On MySQL and MariaDB, a dry run also refuses DDL and the other statements those 
 
 A dry run also refuses statements whose effect outlives a rollback: SQLite's `PRAGMA` settings, `ATTACH`, `DETACH`, and `VACUUM`, and MySQL's `SET GLOBAL` and `SET PERSIST`. Read-only mode counts a `PRAGMA` as a read only when it reports: `PRAGMA name` without an argument, or one of the schema and check pragmas such as `table_info(..)`.
 
-The guard reads one statement at a time, so in both modes it refuses SQL holding more than one (`select 1; commit`). Send each statement on its own.
+The guard reads one statement at a time, so in both modes it refuses SQL holding more than one (`select 1; commit`). Send each statement on its own. It reads SQL the way the connection's database does: SQLite's `[identifiers]`, PostgreSQL's `E'..'` and `$$..$$` strings and nested comments, and MySQL's `#` comments and the code inside `/*! .. */`. Where a server setting changes how strings escape (MySQL's `NO_BACKSLASH_ESCAPES`, PostgreSQL's `standard_conforming_strings`), it takes the stricter answer.
 
 **What a rollback can't undo.** A dry run rolls back rows, not everything a write touches. On PostgreSQL, an insert still advances the table's sequence, so the next real ID skips the ones the dry run used. On MySQL, the same goes for `AUTO_INCREMENT` counters, and a table on a non-transactional engine such as MyISAM keeps the write. Run a dry run against such tables on a copy of the database.
 

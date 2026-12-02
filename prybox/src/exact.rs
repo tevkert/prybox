@@ -69,10 +69,11 @@ fn with_integer(value: &Json, text: &str) -> Option<Json> {
 /// How many large integers one value may hold that a retry turns back into numbers.
 const RETRIES: usize = 32;
 
-/// Build a `T` from a script's value with `attempt`. Where it rejects a string of digits because
-/// it wanted a number, the string is a 64-bit ID that crossed into JavaScript as digits, so the
-/// attempt runs again with that string a number. Only the strings the destination rejects change:
-/// a string field, or a `serde_json::Value`, keeps its digits.
+/// Build a `T` from a script's value with `attempt`, such as Laravel's own `Queueable::__restore`.
+/// Where it rejects a string of digits because it wanted a number, the string is a 64-bit ID that
+/// crossed into JavaScript as digits, so the attempt runs again with that string a number. The
+/// error doesn't say where the string was, so each string with the same digits changes: a payload
+/// holding one ID both where a number belongs and in free-form JSON gets it as a number in both.
 ///
 /// # Errors
 ///
@@ -100,8 +101,10 @@ where
     Err(first.expect("the loop ran at least once"))
 }
 
-/// Deserialize a script's value, as [`restoring`] does: a large integer that crossed into
-/// JavaScript as digits fits an `i64` field again, and every other string stays a string.
+/// Deserialize a script's value. Where the destination rejects a string of digits because it
+/// wanted a number, at that exact place, the string is a 64-bit ID that crossed into JavaScript as
+/// digits, and is made a number again. Every other string stays a string, even one with the same
+/// digits.
 ///
 /// # Errors
 ///
@@ -110,18 +113,39 @@ pub(crate) fn deserialize<T: serde::de::DeserializeOwned>(value: Json) -> Result
     let mut current = value;
     let mut first = None;
     for _ in 0..=RETRIES {
-        let error = match serde_json::from_value(current.clone()) {
+        let error = match serde_path_to_error::deserialize(&current) {
             Ok(built) => return Ok(built),
             Err(error) => error,
         };
-        let next = rejected_integer(&error.to_string()).and_then(|text| with_integer(&current, text));
-        first.get_or_insert(error);
+        let next = rejected_integer(&error.inner().to_string()).and_then(|text| at_path(&current, error.path(), text));
+        first.get_or_insert(error.into_inner());
         match next {
             Some(next) => current = next,
             None => break,
         }
     }
     Err(first.expect("the loop ran at least once"))
+}
+
+/// `value` with the string `text` at `path` made the integer it spells, or `None` when the path
+/// doesn't lead to that string. A path through an enum variant, which the JSON doesn't spell the
+/// same way, falls back to every string with those digits.
+fn at_path(value: &Json, path: &serde_path_to_error::Path, text: &str) -> Option<Json> {
+    use serde_path_to_error::Segment;
+    let mut copy = value.clone();
+    let mut target = &mut copy;
+    for segment in path.iter() {
+        target = match (segment, target) {
+            (Segment::Seq { index }, Json::Array(items)) => items.get_mut(*index)?,
+            (Segment::Map { key }, Json::Object(fields)) => fields.get_mut(key)?,
+            _ => return with_integer(value, text),
+        };
+    }
+    if target.as_str() != Some(text) {
+        return None;
+    }
+    *target = large_integer(text)?;
+    Some(copy)
 }
 
 #[cfg(test)]
@@ -184,6 +208,15 @@ mod exact_integer_tests {
                 context: json!({ "reference": "9007199254740996" }),
             }
         );
+        // The same digits where a string belongs stay a string...
+        let args: Args = deserialize(json!({
+            "id": "9007199254740993",
+            "parent": null,
+            "reference": "9007199254740993",
+            "context": ["9007199254740993"],
+        }))
+        .unwrap();
+        assert_eq!((args.reference.as_str(), args.context), ("9007199254740993", json!(["9007199254740993"])));
         let error = deserialize::<Args>(json!({ "id": "abc", "parent": null, "reference": "", "context": null })).unwrap_err();
         assert!(error.to_string().contains("\"abc\""), "{error}");
     }

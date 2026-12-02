@@ -33,5 +33,6 @@ nu-ansi-term = "0.50"
 comfy-table = "7.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+serde_path_to_error = "0.1"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "signal"] }
 futures-util = "0.3"
