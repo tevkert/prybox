@@ -32,6 +32,17 @@ pub mod palette {
     pub const WARNING: Color = Color::Fixed(179);
     /// Read-only mode.
     pub const SAFE: Color = Color::Fixed(108);
+
+    /// Whether to color the REPL's own messages: not when `NO_COLOR` is set (no-color.org).
+    #[must_use]
+    pub fn enabled() -> bool {
+        std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+    }
+
+    /// `text` in `color`, or plain when [`enabled`] says not to color.
+    pub fn paint(color: Color, text: impl std::fmt::Display) -> String {
+        if enabled() { color.paint(text.to_string()).to_string() } else { text.to_string() }
+    }
 }
 
 /// How to render.

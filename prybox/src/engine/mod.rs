@@ -479,7 +479,7 @@ impl Engine {
     }
 
     async fn evaluate(&self, source: String) -> Result<Output, EvalError> {
-        self.context.async_with(async |ctx: Ctx<'_>| {
+        let result = self.context.async_with(async |ctx: Ctx<'_>| {
             let mut options = EvalOptions::default();
             options.global = true;
             options.strict = false;
@@ -507,8 +507,28 @@ impl Engine {
             let json: String = serialize.call((value,)).catch(&ctx).map_err(caught)?;
             parse_output(&json)
         })
-        .await
-        .map_err(|error| EvalError::Thrown { name: "UnhandledRejection".into(), message: error.to_string(), stack: None })?
+        .await;
+        match result {
+            Ok(result) => result,
+            // A queued job, such as a `queueMicrotask` callback, threw: report what it threw...
+            Err(job_error) => {
+                self.context
+                    .with(|ctx: Ctx<'_>| {
+                        let fallback =
+                            || EvalError::Thrown { name: "UnhandledRejection".into(), message: job_error.to_string(), stack: None };
+                        let Ok(thrown) = job_error.into_value(&ctx) else { return Err(fallback()) };
+                        let error = match thrown.clone().into_exception() {
+                            Some(exception) => CaughtError::Exception(exception),
+                            None => CaughtError::Value(thrown),
+                        };
+                        match ctx.globals().get::<_, Object>("__prybox") {
+                            Ok(prybox) => Err(remember_error(&prybox, error)),
+                            Err(_) => Err(caught(error)),
+                        }
+                    })
+                    .await
+            }
+        }
     }
 
     /// Call one of the prelude's internal functions with a JSON string, and return its result.

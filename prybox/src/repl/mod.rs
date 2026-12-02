@@ -46,18 +46,19 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
     let (editor, warning) = Editor::spawn(history_path(options.history), Arc::clone(&completion))?;
     banner(&session, &options.environment);
     // Columns for completion, while the user types the first input...
-    session.load_schema_in_background();
+    let shared = Arc::clone(&completion);
+    session.load_schema_in_background(move |schema| shared.write().unwrap_or_else(PoisonError::into_inner).tables = schema.tables);
     if let Some(warning) = warning {
-        println!("{}", palette::WARNING.paint(warning));
+        println!("{}", palette::paint(palette::WARNING, warning));
     }
 
     for (name, source) in &options.includes {
         let evaluation = session.eval(source).await;
         match &evaluation.result {
-            Ok(_) => println!("{}", palette::MUTED.paint(format!("Included {name}."))),
+            Ok(_) => println!("{}", palette::paint(palette::MUTED, format!("Included {name}."))),
             Err(error) => {
-                eprintln!("{}", palette::ERROR.paint(format!("{name} failed:")));
-                eprintln!("{}", output::error(error, std::io::stderr().is_terminal()));
+                eprintln!("{}", palette::paint(palette::ERROR, format!("{name} failed:")));
+                eprintln!("{}", output::error(error, palette::enabled() && std::io::stderr().is_terminal()));
             }
         }
     }
@@ -107,11 +108,12 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
                 evaluate(&session, &mut state, &line).await;
                 refresh_completion(&session, &completion).await;
             }
-            // Ctrl+C at the prompt leaves, as in tinker. (While a script runs, it cancels the
-            // script instead, and the session stays open.)
+            // Ctrl+C with text clears it; at an empty prompt it leaves, as in tinker. (While a
+            // script runs, it cancels the script instead, and the session stays open.)
+            Input::Cleared => continue,
             Input::Interrupted | Input::Eof => break,
             Input::Failed(error) => {
-                eprintln!("{}", palette::ERROR.paint(format!("The terminal failed: {error}")));
+                eprintln!("{}", palette::paint(palette::ERROR, format!("The terminal failed: {error}")));
                 watcher.abort();
                 return Ok(1);
             }
@@ -124,7 +126,7 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
 
 async fn evaluate(session: &Session, state: &mut ReplState, source: &str) {
     let evaluation = session.eval(source).await;
-    let style = RenderStyle { color: std::io::stdout().is_terminal(), auto_table: state.auto_table, width: None, raw_strings: false };
+    let style = RenderStyle { color: palette::enabled() && std::io::stdout().is_terminal(), auto_table: state.auto_table, width: None, raw_strings: false };
 
     match &evaluation.result {
         Ok(result) => {
@@ -134,11 +136,11 @@ async fn evaluate(session: &Session, state: &mut ReplState, source: &str) {
             }
         }
         Err(error) => {
-            eprintln!("{}", output::error(error, std::io::stderr().is_terminal()));
+            eprintln!("{}", output::error(error, palette::enabled() && std::io::stderr().is_terminal()));
             if error.name() == "SyntaxError" && source.contains("await") && !source.trim_start().starts_with("await") {
                 // QuickJS reports top-level await in a few positions (such as inside a non-async
                 // arrow function) as a syntax error; point at the likely fix...
-                eprintln!("{}", palette::MUTED.paint("Hint: `await` works at the top level, and inside `async` functions."));
+                eprintln!("{}", palette::paint(palette::MUTED, "Hint: `await` works at the top level, and inside `async` functions."));
             }
         }
     }
@@ -146,27 +148,27 @@ async fn evaluate(session: &Session, state: &mut ReplState, source: &str) {
     if evaluation.abandoned_transactions > 0 {
         eprintln!(
             "{}",
-            palette::WARNING.paint(format!("Rolled back {} transaction(s) the input left open.", evaluation.abandoned_transactions))
+            palette::paint(palette::WARNING, format!("Rolled back {} transaction(s) the input left open.", evaluation.abandoned_transactions))
         );
     }
     if let Some(effects) = evaluation.effects.as_ref().filter(|effects| !effects.is_empty()) {
-        eprintln!("{}", palette::WARNING.paint("The dry run recorded these instead of sending them:"));
+        eprintln!("{}", palette::paint(palette::WARNING, "The dry run recorded these instead of sending them:"));
         for line in effects.lines() {
-            eprintln!("{}", palette::MUTED.paint(format!("  {line}")));
+            eprintln!("{}", palette::paint(palette::MUTED, format!("  {line}")));
         }
     }
     if evaluation.duration >= Duration::from_millis(250) {
-        println!("{}", palette::MUTED.paint(format!("({:.2}s)", evaluation.duration.as_secs_f64())));
+        println!("{}", palette::paint(palette::MUTED, format!("({:.2}s)", evaluation.duration.as_secs_f64())));
     }
 }
 
 fn print_log(level: LogLevel, message: String) {
-    let color = std::io::stdout().is_terminal();
+    let color = palette::enabled() && std::io::stdout().is_terminal();
     match level {
         LogLevel::Log | LogLevel::Info => println!("{message}"),
-        LogLevel::Debug => println!("{}", if color { palette::MUTED.paint(message).to_string() } else { message }),
-        LogLevel::Warn => eprintln!("{}", if color { palette::WARNING.paint(message).to_string() } else { message }),
-        LogLevel::Error => eprintln!("{}", if color { palette::ERROR.paint(message).to_string() } else { message }),
+        LogLevel::Debug => println!("{}", if color { palette::paint(palette::MUTED, message).to_string() } else { message }),
+        LogLevel::Warn => eprintln!("{}", if color { palette::paint(palette::WARNING, message).to_string() } else { message }),
+        LogLevel::Error => eprintln!("{}", if color { palette::paint(palette::ERROR, message).to_string() } else { message }),
         LogLevel::Table => {
             let table: serde_json::Value = serde_json::from_str(&message).unwrap_or_default();
             let rows = table["rows"].as_array().cloned().unwrap_or_default();
@@ -221,18 +223,18 @@ fn banner(session: &Session, environment: &str) {
     if let Some(driver) = &schema.driver {
         parts.push(driver.clone());
     }
-    println!("{}", palette::MUTED.paint(parts.join(" · ")));
+    println!("{}", palette::paint(palette::MUTED, parts.join(" · ")));
 
     // Only what needs attention gets its own line...
     if environment == "production" {
-        println!("{}", palette::ERROR.paint("This is production."));
+        println!("{}", palette::paint(palette::ERROR, "This is production."));
     }
     match session.mode() {
-        Mode::ReadOnly => println!("{}", palette::SAFE.paint("Read-only: writes are refused.")),
-        Mode::DryRun => println!("{}", palette::WARNING.paint("Dry run: database writes roll back after each input.")),
+        Mode::ReadOnly => println!("{}", palette::paint(palette::SAFE, "Read-only: writes are refused.")),
+        Mode::DryRun => println!("{}", palette::paint(palette::WARNING, "Dry run: database writes roll back after each input.")),
         Mode::Normal => {}
     }
     if let Some(error) = &schema.error {
-        println!("{}", palette::WARNING.paint(format!("Couldn't read the database schema, so `db.<table>` queries are off: {error}")));
+        println!("{}", palette::paint(palette::WARNING, format!("Couldn't read the database schema, so `db.<table>` queries are off: {error}")));
     }
 }

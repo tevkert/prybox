@@ -2326,3 +2326,52 @@ async fn bad_requests_and_arguments_are_type_errors(app: Application) {
         assert_eq!(report["error"]["name"], json!("TypeError"), "{script}: {report}");
     }
 }
+
+// -------------------------------------------------------------------------------------------------
+// The engine and prelude: the final review's reproductions
+// -------------------------------------------------------------------------------------------------
+
+#[laravel::test(app = app::testing::create)]
+async fn scripts_pass_values_as_javascript_means_them(app: Application) {
+    seed(&app).await;
+    let script = r#"
+        const opts = {};
+        await db.books.where("title", "Dune").update({ title: "Dune", isbn: opts.isbn });
+        let typo = null;
+        try { db.books.where("isbn", opts.isbm); } catch (e) { typo = e.name; }
+        let limit = null;
+        try { db.books.limit("abc"); } catch (e) { limit = e.name; }
+        [
+            (await db.books.where("title", "Dune").first()).isbn,
+            typo,
+            limit,
+            (await db.books.where("id", 1n).orderBy("id").get()).length,
+            (await Book.find(1n)).title,
+            ["Dune 😀".slice(0, 6), 1],
+            await db.transaction(async (tx) => await tx.books.count()),
+            String(db.books.whereRaw("pages > 300").orderByRaw("pages desc")),
+            String(User.whereIn("id", [1, 2]).with("books")),
+        ]"#;
+    assert_eq!(
+        eval(&app, script).await,
+        json!([
+            "978-0441013593",
+            "TypeError",
+            "TypeError",
+            1,
+            "Dune",
+            ["Dune \u{fffd}", 1],
+            3,
+            "[Query books where pages > 300 order by pages desc] (await .get(), .first(), .count(), ...)",
+            "[Model User where id in [1,2] with books] (await .get(), .first(), .count(), ...)",
+        ])
+    );
+
+    let (code, report) = pry_json(&app, r#"queueMicrotask(() => { throw new Error("real message") }); await sleep(10)"#, &[]).await;
+    assert_eq!(code, 1, "{report}");
+    assert_eq!(report["error"]["message"], json!("real message"), "{report}");
+
+    let (code, report) = pry_json(&app, r#"console.table(await User.orderBy("id").first(), ["name"])"#, &[]).await;
+    assert_eq!(code, 0, "{report}");
+    assert!(report["logs"].to_string().contains("Taylor"), "one object is one row: {report}");
+}

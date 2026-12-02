@@ -325,11 +325,11 @@ The prompt is `> `. When the mode isn't normal, it starts with the mode: `read-o
 
 | Key | Does |
 | --- | --- |
-| Enter | Runs a complete statement. Inside an unclosed `{`, `(`, `[`, string, or template literal, it adds a line |
+| Enter | Runs a complete statement. Inside an unclosed `{`, `(`, `[`, template literal, or block comment, it adds a line; a `'` or `"` string left open runs, so the error shows |
 | Alt+Enter, Shift+Enter | Add a line (Shift+Enter on terminals that report it) |
 | Tab | Completes globals, `db.` tables, query methods, column names inside `.where("`, table names in `db.table("`, jobs in `queue.dispatch("`, commands in `artisan("`, and slash commands |
 | Ctrl+R | Searches history, kept in `~/.prybox_history` (or `./.prybox_history` if that file exists) |
-| Ctrl+C | Cancels a running script, even a busy loop. At the prompt it leaves, as in tinker |
+| Ctrl+C | Cancels a running script, even a busy loop. At the prompt it clears what you typed, and at an empty prompt it leaves, as in tinker |
 | Ctrl+D | Exits |
 
 A line that starts with a space stays out of history, as in a shell.

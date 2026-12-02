@@ -34,12 +34,29 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/quit", "leave prybox (also /exit, Ctrl+C, Ctrl+D)"),
 ];
 
-/// Whether `input` is a slash command, rather than JavaScript that starts with a regex.
+/// Whether `input` is a slash command, rather than JavaScript that starts with a regex, as
+/// `/hello world/.test(s)` does: a word that isn't a command, with a `/` later on the line, is a
+/// regex.
 pub(crate) fn is_slash_command(input: &str) -> bool {
+    if input.contains('\n') {
+        return false;
+    }
+    if input.trim_end() == "/?" {
+        return true;
+    }
     let Some(rest) = input.strip_prefix('/') else { return false };
     let name: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
-    !name.is_empty() && rest[name.len()..].chars().next().is_none_or(char::is_whitespace) && !input.contains('\n')
+    if name.is_empty() || !rest[name.len()..].chars().next().is_none_or(char::is_whitespace) {
+        return false;
+    }
+    let known = SLASH_COMMANDS.iter().chain(ALIASES).any(|(command, _)| command[1..] == name);
+    known || !rest[name.len()..].contains('/')
 }
+
+/// Other names the commands answer to.
+const ALIASES: &[(&str, &str)] = &[
+    ("/h", ""), ("/q", ""), ("/exit", ""), ("/cls", ""), ("/readonly", ""), ("/dryrun", ""), ("/ls", ""),
+];
 
 /// A bare word that means a command, such as `clear` or `exit`, as its slash command.
 ///
@@ -74,7 +91,7 @@ pub(crate) struct ReplState {
 pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state: &mut ReplState, input: &str) -> Outcome {
     let input = input.trim();
     let (name, argument) = input.split_once(char::is_whitespace).map_or((input, ""), |(n, a)| (n, a.trim()));
-    let style = RenderStyle { color: true, auto_table: true, width: None, raw_strings: false };
+    let style = RenderStyle { color: palette::enabled(), auto_table: true, width: None, raw_strings: false };
 
     match name {
         "/help" | "/h" | "/?" => println!("{}{}", help(), app_help(session)),
@@ -85,7 +102,7 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
             session.load_schema().await;
             let schema = session.schema();
             if let Some(error) = &schema.error {
-                println!("{}", palette::WARNING.paint(format!("The schema couldn't be read: {error}")));
+                println!("{}", palette::paint(palette::WARNING, format!("The schema couldn't be read: {error}")));
             }
             let rows: Vec<Json> = schema
                 .tables
@@ -114,7 +131,7 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
             session.load_schema().await;
             let schema = session.schema();
             match schema.table(argument) {
-                None => println!("{}", palette::ERROR.paint(format!("No table named `{argument}`."))),
+                None => println!("{}", palette::paint(palette::ERROR, format!("No table named `{argument}`."))),
                 Some(table) => {
                     let rows: Vec<Json> = table
                         .columns
@@ -134,7 +151,7 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
                         Some(query) => format!("{} ({query})", table.name),
                         None => table.name.clone(),
                     };
-                    println!("{}", palette::KEY.paint(title));
+                    println!("{}", palette::paint(palette::KEY, title));
                     println!("{}", output::table(&rows, None, &style));
                 }
             }
@@ -161,7 +178,7 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
                     })
                     .collect();
                 println!("{}", output::table(&rows, None, &style));
-                println!("{}", palette::MUTED.paint("Writes go through the model: hooks and events run, and passwords are hashed."));
+                println!("{}", palette::paint(palette::MUTED, "Writes go through the model: hooks and events run, and passwords are hashed."));
             }
         }
 
@@ -223,7 +240,7 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
                 (true, false) => Mode::Normal,
                 (true, true) if toggled == Mode::DryRun => Mode::ReadOnly,
                 (true, true) => {
-                    println!("{}", palette::WARNING.paint("This is production: allow writes with /write."));
+                    println!("{}", palette::paint(palette::WARNING, "This is production: allow writes with /write."));
                     return Outcome::Continue;
                 }
             };
@@ -271,17 +288,17 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
             match edit(&initial).await {
                 Ok(text) if text.trim().is_empty() => println!("Nothing to run."),
                 Ok(text) => {
-                    println!("{}", palette::MUTED.paint("Review the script, then press Enter to run it."));
+                    println!("{}", palette::paint(palette::MUTED, "Review the script, then press Enter to run it."));
                     return Outcome::Prefill(text.trim_end().to_owned());
                 }
-                Err(error) => println!("{}", palette::ERROR.paint(error)),
+                Err(error) => println!("{}", palette::paint(palette::ERROR, error)),
             }
         }
 
         "/vars" | "/ls" => {
             let variables = session.user_variables().await;
             if variables.is_empty() {
-                println!("{}", palette::MUTED.paint("No variables yet. `_` holds the last result and `_e` the last error."));
+                println!("{}", palette::paint(palette::MUTED, "No variables yet. `_` holds the last result and `_e` the last error."));
             } else {
                 let rows: Vec<Json> =
                     variables.into_iter().map(|(name, kind, value)| json!({ "name": name, "type": kind, "value": value })).collect();
@@ -290,11 +307,11 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
         }
 
         "/wtf" => match session.last_error().await {
-            None => println!("{}", palette::MUTED.paint("No error yet.")),
+            None => println!("{}", palette::paint(palette::MUTED, "No error yet.")),
             Some((name, message, stack)) => {
-                println!("{}", palette::ERROR.paint(format!("{name}: {message}")));
+                println!("{}", palette::paint(palette::ERROR, format!("{name}: {message}")));
                 for frame in stack.lines().map(str::trim).filter(|frame| !frame.is_empty()) {
-                    println!("{}", palette::MUTED.paint(format!("    {frame}")));
+                    println!("{}", palette::paint(palette::MUTED, format!("    {frame}")));
                 }
             }
         },
@@ -303,13 +320,13 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
             let mut entries = editor.history(argument, 20).await;
             entries.reverse();
             if entries.is_empty() {
-                println!("{}", palette::MUTED.paint("Nothing in the history matches."));
+                println!("{}", palette::paint(palette::MUTED, "Nothing in the history matches."));
             }
             for entry in entries {
                 let mut lines = entry.lines();
                 println!("  {}", lines.next().unwrap_or_default());
                 for line in lines {
-                    println!("  {}", palette::MUTED.paint(line));
+                    println!("  {}", palette::paint(palette::MUTED, line));
                 }
             }
         }
@@ -344,16 +361,20 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
             } else {
                 format!("{runs} runs: avg {:.3} ms, min {min:.3} ms, max {max:.3} ms", total / runs as f64)
             };
-            println!("{}", palette::MUTED.paint(summary));
+            println!("{}", palette::paint(palette::MUTED, summary));
         }
 
         "/reload" => match session.reload_schema().await {
-            Ok(()) => println!("Read {} tables.", session.schema().tables.len()),
-            Err(error) => println!("{}", palette::ERROR.paint(format!("{error:#}"))),
+            Ok(()) => {
+                // Their columns too, for completion...
+                session.load_schema().await;
+                println!("Read {} tables.", session.schema().tables.len());
+            }
+            Err(error) => println!("{}", palette::paint(palette::ERROR, format!("{error:#}"))),
         },
 
         other => {
-            println!("{}", palette::ERROR.paint(format!("Unknown command `{other}`. Type /help for the list.")));
+            println!("{}", palette::paint(palette::ERROR, format!("Unknown command `{other}`. Type /help for the list.")));
         }
     }
 
@@ -378,10 +399,10 @@ fn parse_timeit(argument: &str) -> (usize, &str) {
 
 fn announce_mode(mode: Mode, environment: &str) {
     match mode {
-        Mode::ReadOnly => println!("{}", palette::SAFE.paint("Read-only: writes are refused, and each input's transaction rolls back.")),
-        Mode::DryRun => println!("{}", palette::WARNING.paint("Dry run: database writes roll back after each input.")),
+        Mode::ReadOnly => println!("{}", palette::paint(palette::SAFE, "Read-only: writes are refused, and each input's transaction rolls back.")),
+        Mode::DryRun => println!("{}", palette::paint(palette::WARNING, "Dry run: database writes roll back after each input.")),
         Mode::Normal if environment == "production" => {
-            println!("{}", palette::ERROR.paint("Writes are enabled against PRODUCTION."));
+            println!("{}", palette::paint(palette::ERROR, "Writes are enabled against PRODUCTION."));
         }
         Mode::Normal => println!("Writes are enabled."),
     }
@@ -459,7 +480,7 @@ async fn edit(initial: &str) -> Result<String, String> {
 /// What this app offers scripts, from the session: its models, functions, jobs, events, and
 /// notifications, so `/help` shows the real names rather than the demo's.
 fn app_help(session: &Session) -> String {
-    let heading = |text: &str| palette::KEY.paint(text.to_owned()).to_string();
+    let heading = |text: &str| palette::paint(palette::KEY, text.to_owned()).to_string();
     let list = |names: Vec<String>| {
         let shown: Vec<String> = names.iter().take(12).cloned().collect();
         let more = names.len().saturating_sub(shown.len());
@@ -497,12 +518,12 @@ fn app_help(session: &Session) -> String {
 }
 
 fn help() -> String {
-    let heading = |text: &str| palette::KEY.paint(text.to_owned()).to_string();
+    let heading = |text: &str| palette::paint(palette::KEY, text.to_owned()).to_string();
     let mut out = String::new();
     out.push_str(&heading("Commands"));
     out.push('\n');
     for (name, description) in SLASH_COMMANDS {
-        out.push_str(&format!("  {:<10} {description}\n", palette::ACCENT.paint(*name)));
+        out.push_str(&format!("  {:<10} {description}\n", palette::paint(palette::ACCENT, *name)));
     }
     out.push('\n');
     out.push_str(&heading("Scripting (JavaScript with top-level await)"));
@@ -543,6 +564,10 @@ mod tests {
         assert!(!is_slash_command("/abc/.test('abc')"));
         assert!(!is_slash_command("1 / 2"));
         assert!(!is_slash_command("/"));
+        assert!(is_slash_command("/?"));
+        assert!(!is_slash_command("/hello world/.test('hello world')"));
+        assert!(is_slash_command("/history a/b"));
+        assert!(is_slash_command("/nope"));
     }
 
     #[test]

@@ -70,6 +70,9 @@ pub struct Lexed {
     pub unterminated: bool,
     /// A closing bracket didn't match an opening one. Evaluating will report the syntax error.
     pub mismatched: bool,
+    /// A `'` or `"` string or a regex wasn't closed on its line. JavaScript can't continue one on
+    /// the next line, so evaluating will report the syntax error.
+    pub broken: bool,
 }
 
 /// Lex `source` into tokens.
@@ -174,6 +177,7 @@ pub fn tokenize(source: &str) -> Lexed {
             push(&mut lexed, TokenKind::String, start, i.min(bytes.len()), depth);
             if !closed {
                 lexed.unterminated = true;
+                lexed.broken = true;
             }
             regex_allowed = false;
             continue;
@@ -216,6 +220,7 @@ pub fn tokenize(source: &str) -> Lexed {
             push(&mut lexed, TokenKind::Regex, start, i.min(bytes.len()), depth);
             if !closed {
                 lexed.unterminated = true;
+                lexed.broken = true;
             }
             regex_allowed = false;
             continue;
@@ -275,8 +280,9 @@ pub fn tokenize(source: &str) -> Lexed {
                 regex_allowed = false;
             }
             _ => {
-                // Merge runs of operator characters, such as `=>` or `===`...
-                while i < bytes.len() && is_operator(bytes[i]) && is_operator(c) {
+                // Merge runs of operator characters, such as `=>` or `===`, but not into a `/`
+                // that starts a comment or a regex, as in `x=/a/`...
+                while i < bytes.len() && is_operator(bytes[i]) && bytes[i] != b'/' && is_operator(c) {
                     i += 1;
                 }
                 let op = &source[start..i];
@@ -302,16 +308,16 @@ pub fn is_complete(source: &str) -> bool {
         return true;
     }
 
-    let lexed = tokenize(source);
-    if lexed.mismatched {
-        return true;
-    }
-    if lexed.unterminated || !lexed.open.is_empty() {
+    // A trailing backslash continues the line...
+    if source.trim_end().ends_with('\\') {
         return false;
     }
 
-    // A trailing backslash continues the line...
-    if source.trim_end().ends_with('\\') {
+    let lexed = tokenize(source);
+    if lexed.mismatched || lexed.broken {
+        return true;
+    }
+    if lexed.unterminated || !lexed.open.is_empty() {
         return false;
     }
 
@@ -406,7 +412,12 @@ pub fn guard_line_starts(source: &str) -> String {
     let lexed = tokenize(source);
     let mut insertions = Vec::new();
     let mut previous: Option<&Token> = None;
+    let mut before_previous: Option<&Token> = None;
     let mut newline_since_previous = false;
+    // Inside the parentheses of `if (..)`, `for (..)`, `while (..)`, or `with (..)`, whose `)`
+    // a statement follows rather than ends...
+    let mut in_control = false;
+    let mut closes_control = None;
 
     for token in &lexed.tokens {
         match token.kind {
@@ -421,6 +432,17 @@ pub fn guard_line_starts(source: &str) -> String {
         }
 
         let text = &source[token.start..token.end];
+        if token.depth == 0 && token.kind == TokenKind::Punct {
+            let word = |token: Option<&Token>| token.filter(|t| t.kind == TokenKind::Keyword).map(|t| &source[t.start..t.end]);
+            let control = matches!(word(previous), Some("if" | "for" | "while" | "with"))
+                || (word(previous) == Some("await") && word(before_previous) == Some("for"));
+            if text == "(" && control {
+                in_control = true;
+            } else if text == ")" && in_control {
+                in_control = false;
+                closes_control = Some(token.start);
+            }
+        }
         let hazardous_start = token.depth == 0
             && ((token.kind == TokenKind::Punct && (text == "(" || text == "["))
                 || (token.kind == TokenKind::String && text.starts_with('`')));
@@ -431,7 +453,9 @@ pub fn guard_line_starts(source: &str) -> String {
                 && match previous_token.kind {
                     TokenKind::Ident | TokenKind::Literal | TokenKind::Number | TokenKind::Regex => true,
                     TokenKind::String => previous_text.ends_with(['\'', '"', '`']),
-                    TokenKind::Punct => matches!(previous_text, ")" | "]" | "}"),
+                    TokenKind::Punct => {
+                        matches!(previous_text, ")" | "]" | "}") && closes_control != Some(previous_token.start)
+                    }
                     _ => false,
                 };
             if newline_since_previous && hazardous_start && ends_value {
@@ -439,6 +463,7 @@ pub fn guard_line_starts(source: &str) -> String {
             }
         }
 
+        before_previous = previous;
         previous = Some(token);
         newline_since_previous = false;
     }
@@ -530,7 +555,16 @@ mod tests {
         assert!(!is_complete("/* open comment"));
         assert!(!is_complete("const x ="));
         assert!(!is_complete("items.map(x =>"));
-        assert!(!is_complete("'unterminated"));
+        assert!(!is_complete("'continued \\"));
+    }
+
+    #[test]
+    fn a_string_cut_off_at_its_line_is_left_to_the_engine() {
+        assert!(is_complete("'unterminated"));
+        assert!(is_complete("await User.where('name, 'A').count()\n'"));
+        assert!(is_complete("/hello"));
+        assert!(is_complete("const re=/a{/"));
+        assert!(is_complete("let x = 1+// it's\n2"));
     }
 
     #[test]
@@ -574,6 +608,11 @@ mod tests {
         assert_eq!(guard_line_starts("await\n(x)"), "await\n(x)");
         assert_eq!(guard_line_starts("a; (b)"), "a; (b)");
         assert_eq!(guard_line_starts("f()\n.then(x)"), "f()\n.then(x)");
+        // ...or after a control statement's condition, which the next line's statement belongs to.
+        assert_eq!(guard_line_starts("if (false)\n  (ran = true)"), "if (false)\n  (ran = true)");
+        assert_eq!(guard_line_starts("while (next())\n  [a, b] = [b, a]"), "while (next())\n  [a, b] = [b, a]");
+        assert_eq!(guard_line_starts("for await (const x of xs)\n  (seen.push(x))"), "for await (const x of xs)\n  (seen.push(x))");
+        assert_eq!(guard_line_starts("if (a) f(b)\n(c)"), "if (a) f(b);\n(c)");
     }
 
     #[test]

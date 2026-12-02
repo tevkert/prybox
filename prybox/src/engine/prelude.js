@@ -11,10 +11,16 @@
   const features = JSON.parse(globalThis.__prybox_features || '[]');
   delete globalThis.__prybox_features;
 
+  // Text with a lone half of a surrogate pair, as `"😀".slice(0, 1)` makes, as valid Unicode,
+  // which JSON readers outside JavaScript require.
+  const wellFormed = (text) => (typeof text.toWellFormed === 'function' ? text.toWellFormed() : text);
+
+  // Arguments as JSON. An `undefined` field is left out, as `JSON.stringify` leaves it, so it
+  // means "not given" rather than NULL; a missing argument is null.
   const encode = (args) =>
     JSON.stringify(args, (_key, value) => {
       if (typeof value === 'bigint') return value.toString();
-      if (value === undefined) return null;
+      if (typeof value === 'string') return wellFormed(value);
       if (value instanceof Map) return Object.fromEntries(value);
       if (value instanceof Set) return [...value];
       return value;
@@ -55,6 +61,7 @@
       case 'bigint':
         return `${value}n`;
       case 'string':
+        return wellFormed(value);
       case 'boolean':
         return value;
       case 'symbol':
@@ -99,7 +106,7 @@
   };
 
   const format = (value) => {
-    if (typeof value === 'string') return value;
+    if (typeof value === 'string') return wellFormed(value);
     const tree = toTree(value, [], 0);
     return typeof tree === 'string' ? tree : JSON.stringify(tree, null, 2);
   };
@@ -115,16 +122,18 @@
     warn: log('warn'),
     error: log('error'),
     debug: log('debug'),
-    table: (rows, columns) => logBridge('table', JSON.stringify({ rows: toTree(rows, [], 0), columns: columns || null })),
+    table: (rows, columns) => logBridge('table', JSON.stringify({ rows: toTree(tableRows(rows), [], 0), columns: columns || null })),
   });
 
-  define('table', (rows, columns) => {
+  // The rows `table()` and `console.table()` show: a list, or one object as one row.
+  function tableRows(rows) {
     if (rows instanceof Query) {
       throw new TypeError('table() takes rows: await the query first, as in table(await db.books.limit(10).get())');
     }
-    const list = Array.isArray(rows) ? rows : rows && typeof rows === 'object' ? [rows] : [];
-    return { [TABLE]: true, rows: list, columns };
-  });
+    return Array.isArray(rows) ? rows : rows && typeof rows === 'object' ? [rows] : [];
+  }
+
+  define('table', (rows, columns) => ({ [TABLE]: true, rows: tableRows(rows), columns }));
 
   define('dump', (...args) => {
     log('log')(...args);
@@ -158,9 +167,18 @@
         return `${w.negate ? 'doesnt have' : 'has'} ${w.relation}${w.wheres.length ? ` (${describeClauses(w.wheres)})` : ''}`;
       case 'scope':
         return w.name;
+      case 'raw':
+        return w.sql;
       default:
         return `${w.column} ${w.type.replace('_', ' ')} ${JSON.stringify(w.values)}`;
     }
+  };
+
+  // A count a query takes, such as `limit(10)`: a whole number, not NaN, which would drop it.
+  const wholeNumber = (method, value) => {
+    const number = Number(value);
+    if (!Number.isSafeInteger(number) || number < 0) throw new TypeError(`${method}(..) takes a whole number, not ${String(value)}`);
+    return number;
   };
 
   const describeClauses = (wheres) =>
@@ -187,7 +205,8 @@
     }
 
     _with(change) {
-      const spec = JSON.parse(JSON.stringify(this._spec));
+      // Copied as the host will read it, so a BigInt key copies as its digits...
+      const spec = JSON.parse(encode(this._spec));
       change(spec);
       return new this.constructor(null, spec);
     }
@@ -201,7 +220,7 @@
     }
 
     _fresh() {
-      const spec = JSON.parse(JSON.stringify(this._spec));
+      const spec = JSON.parse(encode(this._spec));
       spec.wheres = [];
       return new this.constructor(null, spec);
     }
@@ -230,7 +249,11 @@
       if (!OPERATORS.includes(operator)) {
         throw new TypeError(`Unsupported operator \`${operator}\`. Use one of: ${OPERATORS.join(', ')}`);
       }
-      if (value === null || value === undefined) {
+      // `where("email", user.emial)` is a typo, not a search for NULL...
+      if (value === undefined) {
+        throw new TypeError(`where("${column}", ..) got undefined; pass null to match NULL`);
+      }
+      if (value === null) {
         if (operator === '=' || operator === '==') return this._clause(boolean, { type: 'null', column });
         if (operator === '!=' || operator === '<>') return this._clause(boolean, { type: 'not_null', column });
       }
@@ -418,7 +441,7 @@
     }
 
     limit(count) {
-      return this._with((s) => (s.limit = Number(count)));
+      return this._with((s) => (s.limit = count === null ? null : wholeNumber('limit', count)));
     }
 
     take(count) {
@@ -426,7 +449,7 @@
     }
 
     offset(count) {
-      return this._with((s) => (s.offset = Number(count)));
+      return this._with((s) => (s.offset = count === null ? null : wholeNumber('offset', count)));
     }
 
     skip(count) {
@@ -609,7 +632,7 @@
       if ((s.scopes || []).length) parts.push(`scoped ${s.scopes.join(', ')}`);
       for (const join of s.joins || []) parts.push(`${join.kind} join ${join.table}`);
       if ((s.groups || []).length) parts.push(`group by ${s.groups.join(', ')}`);
-      if (s.orders.length) parts.push(`order by ${s.orders.map((o) => `${o.column} ${o.direction}`).join(', ')}`);
+      if (s.orders.length) parts.push(`order by ${s.orders.map((o) => (o.raw ? `${o.raw}${o.direction ? ` ${o.direction}` : ''}` : `${o.column} ${o.direction}`)).join(', ')}`);
       if (s.limit !== null) parts.push(`limit ${s.limit}`);
       if (s.offset !== null) parts.push(`offset ${s.offset}`);
       return `${parts.join(' ')}] (await .get(), .first(), .count(), ...)`;
@@ -942,7 +965,10 @@
 
     toJSON() {
       const text = super.toJSON().replace(`[Query ${this._spec.table}`, `[Model ${this._spec.model}`);
-      return this._spec.with.length ? text.replace(']', ` with ${this._spec.with.join(', ')}]`) : text;
+      if (!this._spec.with.length) return text;
+      // Before the description's own closing bracket, not a `whereIn` list's...
+      const end = text.lastIndexOf('] (await');
+      return `${text.slice(0, end)} with ${this._spec.with.join(', ')}${text.slice(end)}`;
     }
   }
 
@@ -968,7 +994,8 @@
           await call('db.begin', connection);
           let result;
           try {
-            result = await callback(api);
+            // The callback gets what `transaction` was called on, with its tables...
+            result = await callback(this || api);
           } catch (error) {
             await call('db.rollback', connection);
             throw error;
@@ -1306,6 +1333,8 @@
     },
     // Names and members for tab completion: every global and the keys of global objects.
     completionIndex() {
+      // What a model query refuses, since it returns whole models...
+      const ROWS_ONLY = ['select', 'addSelect', 'selectRaw', 'distinct', 'join', 'leftJoin', 'rightJoin', 'crossJoin', 'groupBy', 'having', 'orHaving', 'havingRaw', 'increment', 'decrement'];
       const index = {};
       for (const name of Object.getOwnPropertyNames(globalThis)) {
         if (name.startsWith('__')) continue;
@@ -1317,7 +1346,7 @@
               ? [...Object.getOwnPropertyNames(ModelQuery.prototype), ...Object.getOwnPropertyNames(value).filter((m) => m !== '_spec')]
               : [];
             members = [...new Set([...own, ...Object.getOwnPropertyNames(Query.prototype)])].filter(
-              (m) => m !== 'constructor' && !m.startsWith('_') && !(value instanceof ModelQuery && m === 'select'),
+              (m) => m !== 'constructor' && !m.startsWith('_') && !(value instanceof ModelQuery && ROWS_ONLY.includes(m)),
             );
           } else if (value && (typeof value === 'object' || typeof value === 'function')) {
             members = Object.keys(value).slice(0, 200);

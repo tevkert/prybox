@@ -906,13 +906,19 @@ impl Session {
         self.state.ensure_all_tables().await;
     }
 
-    /// Read every table's details in the background, in the application's context.
-    pub fn load_schema_in_background(&self) {
+    /// Read every table's details in the background, in the application's context, then hand
+    /// the schema to `loaded`, as the REPL's completion takes it.
+    pub fn load_schema_in_background(&self, loaded: impl FnOnce(SchemaInfo) + Send + 'static) {
         #[cfg(feature = "database")]
         {
             let state = Arc::clone(&self.state);
-            drop(laravel::task::spawn(async move { state.ensure_all_tables().await }));
+            drop(laravel::task::spawn(async move {
+                state.ensure_all_tables().await;
+                loaded(state.schema.read().unwrap_or_else(PoisonError::into_inner).clone());
+            }));
         }
+        #[cfg(not(feature = "database"))]
+        drop(loaded);
     }
 
     /// The schema the session introspected.

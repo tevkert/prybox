@@ -29,8 +29,10 @@ use super::commands::SLASH_COMMANDS;
 pub(crate) enum Input {
     /// A complete input to run.
     Line(String),
-    /// Ctrl+C at the prompt.
+    /// Ctrl+C at an empty prompt.
     Interrupted,
+    /// Ctrl+C with text at the prompt, which it clears, as in Node, psql, and bash.
+    Cleared,
     /// Ctrl+D, or the terminal closed.
     Eof,
     /// The terminal failed.
@@ -90,6 +92,7 @@ impl Editor {
                         }
                         let input = match editor.read_line(&ReplPrompt(prompt)) {
                             Ok(Signal::Success(line)) => Input::Line(line),
+                            Ok(Signal::CtrlC(buffer)) if !buffer.trim().is_empty() => Input::Cleared,
                             Ok(Signal::CtrlC(_)) => Input::Interrupted,
                             Ok(Signal::CtrlD) => Input::Eof,
                             Ok(_) => Input::Interrupted,
@@ -212,14 +215,14 @@ impl Prompt for ReplPrompt {
         // A bare `>` like tinker's, with a tag only when the mode needs remembering...
         match self.0.mode {
             Mode::Normal => Cow::Borrowed(""),
-            Mode::ReadOnly => Cow::Owned(format!("{} ", palette::SAFE.paint("read-only"))),
-            Mode::DryRun => Cow::Owned(format!("{} ", palette::WARNING.paint("dry-run"))),
+            Mode::ReadOnly => Cow::Owned(format!("{} ", palette::paint(palette::SAFE, "read-only"))),
+            Mode::DryRun => Cow::Owned(format!("{} ", palette::paint(palette::WARNING, "dry-run"))),
         }
     }
 
     fn render_prompt_right(&self) -> Cow<'_, str> {
         if self.0.environment == "production" {
-            Cow::Owned(palette::ERROR.paint("production").to_string())
+            Cow::Owned(palette::paint(palette::ERROR, "production").to_string())
         } else {
             Cow::Borrowed("")
         }
@@ -231,7 +234,7 @@ impl Prompt for ReplPrompt {
     }
 
     fn render_prompt_multiline_indicator(&self) -> Cow<'_, str> {
-        Cow::Owned(format!("{} ", palette::MUTED.paint("...")))
+        Cow::Owned(format!("{} ", palette::paint(palette::MUTED, "...")))
     }
 
     fn render_prompt_history_search_indicator(&self, search: PromptHistorySearch) -> Cow<'_, str> {
@@ -311,7 +314,7 @@ impl Highlighter for JsHighlighter {
 
 const FRAMEWORK_GLOBALS: &[&str] = &[
     "db", "cache", "config", "routes", "artisan", "crypt", "hash", "storage", "http", "queue", "redis", "fns", "table",
-    "dump", "sleep", "console",
+    "dump", "sleep", "console", "app", "events", "notify", "notifications", "prybox", "timeit",
 ];
 
 fn is_framework_global(data: &CompletionData, name: &str) -> bool {
@@ -399,7 +402,9 @@ fn string_completions(data: &CompletionData, before: &str, pos: usize) -> Option
     if last.kind != TokenKind::String || !lexed.unterminated {
         return None;
     }
-    let quote_len = 1;
+    // A quoted string's text starts after its quote; a template literal's text after `` ` `` or
+    // `}` is a token of its own...
+    let quote_len = usize::from(matches!(before.as_bytes().get(last.start), Some(b'\'' | b'"' | b'`')));
     let start = (last.start + quote_len).min(pos);
     let partial = &before[start..pos];
 
@@ -471,8 +476,12 @@ fn factory_completions(data: &CompletionData, before: &str, pos: usize) -> Optio
     let partial: String = before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
     let head = before[..pos - partial.len()].strip_suffix('.')?;
     let at = head.rfind(".factory()")?;
-    // Only calls without arguments, `.state()` aside, between `.factory()` and the cursor...
-    if !head[at + ".factory()".len()..].split('.').all(|call| call.is_empty() || call.ends_with("()")) {
+    // Only state calls, which take no arguments, and `.count(n)` or `.state(..)`, between
+    // `.factory()` and the cursor...
+    let chained = |call: &str| {
+        call.is_empty() || call.ends_with("()") || ((call.starts_with("count(") || call.starts_with("state(")) && call.ends_with(')'))
+    };
+    if !head[at + ".factory()".len()..].split('.').all(chained) {
         return None;
     }
     let model = js::chain_before(head, at);
@@ -602,6 +611,7 @@ mod tests {
         assert_eq!(values(&member_completions(&data, "db.books.where('id', 1).fi", 26)), ["first"]);
         assert_eq!(values(&member_completions(&data, "Book.factory().", 15)), ["long", "published", "count", "create", "state"]);
         assert_eq!(values(&member_completions(&data, "Book.factory().long().p", 23)), ["published"]);
+        assert_eq!(values(&member_completions(&data, "Book.factory().count(10).cr", 27)), ["create"]);
     }
 
     #[test]
@@ -613,6 +623,9 @@ mod tests {
         assert_eq!(values(&string_completions(&data, "artisan(\"bo", 11).unwrap()), ["books:stats"]);
         assert_eq!(values(&string_completions(&data, "db.table('books').where('ti", 27).unwrap()), ["title"]);
         assert_eq!(values(&string_completions(&data, "Book.where('ti", 14).unwrap()), ["title"]);
+        // Template literal text starts after the backtick, whatever its first character...
+        assert_eq!(values(&string_completions(&data, "db.books.where(`ti", 18).unwrap()), ["title"]);
+        assert!(string_completions(&data, "`é", "`é".len()).is_none_or(|found| found.is_empty()));
     }
 
     #[test]
