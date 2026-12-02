@@ -23,7 +23,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Unit and integration tests (SQLite)
-        run: cargo test --workspace
+        if: runner.os != 'Windows'
+        run: cargo test --workspace -- --test-threads=2
+      # laravel-rust 0.1.4's test databases (`refresh_database`) build a SQLite URL that sqlx can't
+      # parse on Windows, so the demo app's integration tests can't run there yet.
+      - name: Unit tests
+        if: runner.os == 'Windows'
+        run: cargo test --workspace --exclude demo-app
 
   format:
     name: Formatting
@@ -58,7 +64,7 @@ jobs:
           fi
           cargo tree -p prybox --depth 1 | grep laravel-rust
       - name: Unit and integration tests (SQLite)
-        run: cargo test --workspace
+        run: cargo test --workspace -- --test-threads=2
 
   features:
     name: Feature combinations
@@ -123,4 +129,4 @@ jobs:
         env:
           DB_CONNECTION: ${{ matrix.connection }}
           DATABASE_URL: ${{ matrix.url }}
-        run: cargo test -p demo-app --features postgres,mysql --test prybox
+        run: cargo test -p demo-app --features postgres,mysql --test prybox -- --test-threads=2

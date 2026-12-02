@@ -49,3 +49,7 @@ The framework sections `config()` reads are named in `config_value`: `app`, `bro
 | Redis | `redis::default_connection()` (implements `redis::aio::ConnectionLike`), `redis::client::cmd` | Behind the `redis` feature |
 | Timestamps | `laravel::now()` → `ZonedDateTime`, `db::Value::Timestamp` | `create`/`insert`/`update` fill `created_at`/`updated_at` |
 | Tests | `#[laravel::test(app = ..)]`, `ApplicationBuilder::{for_testing, with_envs, refresh_database}` | `refresh_database` refuses to run outside `APP_ENV=testing` |
+
+## Known laravel-rust issues
+
+- **`refresh_database` on Windows.** Each test's SQLite database gets a URL that sqlx can't parse on Windows (`generated un-parseable URL: InvalidPort`), so a test app that uses `refresh_database` doesn't boot there. prybox itself is unaffected, but the demo app's integration tests run on Linux and macOS only; Windows CI runs the unit tests.
