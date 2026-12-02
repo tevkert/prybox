@@ -545,7 +545,7 @@ fn help() -> String {
   table(rows)   console.log(..)   dump(value)   timeit(() => db.books.count(), 10)
   _ is the last result, _e the last error.
 
-  Enter runs a complete statement; inside an open bracket or string it adds a line.
+  Enter runs a complete statement; inside an open bracket or template literal it adds a line.
   Bare `clear`, `exit`, and `help` work too.
   Alt+Enter adds a line. Tab completes. Ctrl+R searches history. Ctrl+C cancels a running script, or leaves at the prompt.
 "#,

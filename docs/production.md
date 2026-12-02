@@ -104,7 +104,7 @@ For each dry-run evaluation, prybox puts laravel-rust's own fakes in place of ma
             "http":[{"method":"POST","url":"https://hooks.example.com/books"}]}}
 ```
 
-Without `--json`, and in the REPL, the same lines follow the result. `effects` is left out when nothing was recorded.
+Without `--json`, the same lines go to stderr; in the REPL, they follow the result. `effects` is left out when nothing was recorded.
 
 - **HTTP requests** get an empty `200` response, GETs too, so app code that reads an outside API sees no data during a dry run. Let specific URLs through with `.dry_run_http(["api.example.com/*"])`, for APIs that only read.
 - **Queued email and notifications** aren't listed: like queued jobs, they wait for a commit the dry run never makes, so nothing is queued.

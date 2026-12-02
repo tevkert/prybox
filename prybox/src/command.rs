@@ -39,7 +39,8 @@ pub struct PryArgs {
     #[arg(long = "read-only", visible_alias = "ro", conflicts_with_all = ["dry_run", "write"])]
     pub read_only: bool,
 
-    /// Run database writes in a transaction that always rolls back. Refuse other side effects.
+    /// Run database writes in a transaction that always rolls back. Record mail, notifications,
+    /// SMS, broadcasts, and HTTP requests instead of sending them, and refuse other side effects.
     #[arg(long = "dry-run", conflicts_with = "write")]
     pub dry_run: bool,
 

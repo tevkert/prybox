@@ -7,9 +7,9 @@
 //!
 //! ```text
 //! → {"id": 1, "code": "const ann = await User.where(\"email\", \"ann@example.com\").first()"}
-//! ← {"id": 1, "ok": true, "result": null, "logs": [], "mode": "read-only", "durationMs": 4}
-//! → {"id": 2, "code": "await ann.books().count()", "timeout": 10}
-//! ← {"id": 2, "ok": true, "result": 3, ...}
+//! ← {"id": 1, "v": 1, "ok": true, "result": null, "logs": [], "mode": "read-only", "durationMs": 4}
+//! → {"id": 2, "code": "await Book.where(\"user_id\", ann.id).count()", "timeout": 10}
+//! ← {"id": 2, "v": 1, "ok": true, "result": 3, ...}
 //! ```
 //!
 //! A request may tighten the session's mode for itself (`"mode": "read-only"`), never loosen it:
