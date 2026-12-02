@@ -1,0 +1,419 @@
+//! `cargo prybox install`: add the prybox console to a Laravel for Rust application.
+//!
+//! Cargo runs any program named `cargo-<name>` on the `PATH` as `cargo <name>`, so after
+//! `cargo install cargo-prybox`, `cargo prybox install` runs this binary.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use cargo_prybox::project::{cargo, collect_rust_files, locate_manifest, package_of};
+use cargo_prybox::{
+    SourceEdit, add_agents_note, add_jobs_macro, add_models_macro, add_provider, add_discover_macro, agent_skill, feature_drift, mentions_prybox,
+    mirrored_features, provider_expression,
+};
+use serde_json::Value as Json;
+
+const HELP: &str = "\
+Add the prybox console to a Laravel for Rust application.
+
+Usage: cargo prybox install [OPTIONS]
+       cargo pry [PRY ARGUMENTS]     (open the console: see `cargo pry --help`)
+
+It adds the `prybox` dependency, with the same database, redis, and s3 features as the
+app's `laravel-rust` dependency, and registers prybox's service provider where the app calls
+`Application::configure()`. Running it again changes nothing.
+
+Options:
+      --manifest-path <PATH>  The app's Cargo.toml (default: the one for the current directory)
+      --command-name <NAME>   Name the console command, such as `tinker` (default: `pry`)
+      --version <VERSION>     The prybox version to depend on (default: this helper's version)
+      --path <DIR>            Depend on a local checkout of prybox instead of crates.io
+      --git <URL>             Depend on a git repository of prybox instead of crates.io
+      --branch <BRANCH>       With --git: the branch to use
+      --dry-run               Show what would change without changing anything
+  -h, --help                  Print this help
+";
+
+#[derive(Debug, Default)]
+struct Options {
+    manifest_path: Option<PathBuf>,
+    command_name: Option<String>,
+    version: Option<String>,
+    path: Option<PathBuf>,
+    git: Option<String>,
+    branch: Option<String>,
+    dry_run: bool,
+}
+
+fn main() -> ExitCode {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `cargo prybox install` runs `cargo-prybox prybox install`...
+    if args.first().is_some_and(|arg| arg == "prybox") {
+        args.remove(0);
+    }
+
+    match args.first().map(String::as_str) {
+        Some("run") => cargo_prybox::launch::main(args[1..].to_vec()),
+        Some("install") => match parse(&args[1..]).and_then(install) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::FAILURE
+            }
+        },
+        None | Some("-h" | "--help" | "help") => {
+            print!("{HELP}");
+            ExitCode::SUCCESS
+        }
+        Some("-V" | "--version") => {
+            println!("cargo-prybox {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Some(other) => {
+            eprintln!("error: unknown command `{other}`\n\n{HELP}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn parse(args: &[String]) -> Result<Options, String> {
+    let mut options = Options::default();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
+            _ => (arg.as_str(), None),
+        };
+        let mut value = || inline.clone().or_else(|| args.next().cloned()).ok_or_else(|| format!("`{flag}` needs a value"));
+        match flag {
+            "--manifest-path" => options.manifest_path = Some(PathBuf::from(value()?)),
+            "--command-name" => options.command_name = Some(value()?),
+            "--version" => options.version = Some(value()?),
+            "--path" => options.path = Some(PathBuf::from(value()?)),
+            "--git" => options.git = Some(value()?),
+            "--branch" => options.branch = Some(value()?),
+            "--dry-run" => options.dry_run = true,
+            "-h" | "--help" => {
+                print!("{HELP}");
+                std::process::exit(0);
+            }
+            other => return Err(format!("unknown option `{other}`; see `cargo prybox install --help`")),
+        }
+    }
+    if options.path.is_some() && options.git.is_some() {
+        return Err("pass either --path or --git, not both".into());
+    }
+    if options.branch.is_some() && options.git.is_none() {
+        return Err("--branch only applies with --git".into());
+    }
+    Ok(options)
+}
+
+fn install(options: Options) -> Result<(), String> {
+    let manifest = match &options.manifest_path {
+        Some(path) => path.canonicalize().map_err(|error| format!("can't find {}: {error}", path.display()))?,
+        None => locate_manifest()?,
+    };
+    let package = package_of(&manifest)?;
+    let name = package["name"].as_str().unwrap_or("the app").to_owned();
+
+    let dependencies = package["dependencies"].as_array().cloned().unwrap_or_default();
+    let laravel = dependencies
+        .iter()
+        .find(|dependency| dependency["name"] == "laravel-rust" && dependency["kind"].is_null())
+        .ok_or_else(|| {
+            format!("`{name}` doesn't depend on `laravel-rust`, so it isn't a Laravel for Rust app ({})", manifest.display())
+        })?;
+    let laravel_features: Vec<String> = laravel["features"]
+        .as_array()
+        .map(|features| features.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    let features = mirrored_features(&laravel_features);
+    let prybox_dependency = dependencies.iter().find(|dependency| dependency["name"] == "prybox" && dependency["kind"].is_null());
+    let has_prybox = prybox_dependency.is_some();
+    let prybox_features: Vec<String> = prybox_dependency
+        .and_then(|dependency| dependency["features"].as_array())
+        .map(|features| features.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+
+    println!("Installing prybox into `{name}`{}", if options.dry_run { " (dry run)" } else { "" });
+
+    // 1. The dependency...
+    if has_prybox {
+        // Keep prybox's features in step with the app's, such as after switching database
+        // driver or adding Redis...
+        let (missing, stale) = feature_drift(&features, &prybox_features);
+        if missing.is_empty() {
+            println!("  ✓ Cargo.toml already depends on prybox");
+        } else {
+            let mut add = cargo();
+            add.arg("add").arg("--manifest-path").arg(&manifest).arg("prybox").arg("--features").arg(missing.join(","));
+            if options.dry_run {
+                add.arg("--dry-run");
+            }
+            let output = add.output().map_err(|error| format!("can't run `cargo add`: {error}"))?;
+            if !output.status.success() {
+                return Err(format!("`cargo add prybox` failed:\n{}", String::from_utf8_lossy(&output.stderr).trim()));
+            }
+            println!(
+                "  ✓ {} prybox's features to match the app: {}",
+                if options.dry_run { "would add" } else { "added" },
+                missing.join(", ")
+            );
+        }
+        if !stale.is_empty() {
+            println!(
+                "  - prybox still enables {}, which the app's laravel-rust no longer does; remove {} from prybox's features in Cargo.toml",
+                stale.join(", "),
+                if stale.len() == 1 { "it" } else { "them" }
+            );
+        }
+    } else {
+        let mut add = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+        add.arg("add").arg("--manifest-path").arg(&manifest);
+        match (&options.path, &options.git) {
+            (Some(path), _) => {
+                add.arg("prybox").arg("--path").arg(path);
+            }
+            (None, Some(git)) => {
+                add.arg("prybox").arg("--git").arg(git);
+                if let Some(branch) = &options.branch {
+                    add.arg("--branch").arg(branch);
+                }
+            }
+            (None, None) => {
+                let version = options.version.clone().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+                add.arg(format!("prybox@{version}"));
+            }
+        }
+        if !features.is_empty() {
+            add.arg("--features").arg(features.join(","));
+        }
+        if options.dry_run {
+            add.arg("--dry-run");
+        }
+
+        let output = add.output().map_err(|error| format!("can't run `cargo add`: {error}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let hint = if options.path.is_none() && options.git.is_none() {
+                "\n\nIf prybox isn't on crates.io yet, point at a checkout with --path <dir> or --git <url>."
+            } else {
+                ""
+            };
+            return Err(format!("`cargo add prybox` failed:\n{}{hint}", stderr.trim()));
+        }
+        let features = if features.is_empty() { String::new() } else { format!(" with features {}", features.join(", ")) };
+        println!("  ✓ {} the prybox dependency{features}", if options.dry_run { "would add" } else { "added" });
+    }
+
+    // 2. The provider...
+    let provider = provider_expression(options.command_name.as_deref());
+    let source_file = find_configure_source(&package)?;
+    let relative = source_file.strip_prefix(manifest.parent().unwrap_or(Path::new("."))).unwrap_or(&source_file).display().to_string();
+    let source = std::fs::read_to_string(&source_file).map_err(|error| format!("can't read {relative}: {error}"))?;
+
+    // The app may register prybox somewhere else, such as through a helper in another file...
+    let root = manifest.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let mut sources = Vec::new();
+    collect_rust_files(&root.join("src"), &mut sources);
+    let registered_elsewhere = sources
+        .iter()
+        .filter(|path| **path != source_file)
+        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| mentions_prybox(&text)));
+
+    let edit = match registered_elsewhere {
+        Some(path) => {
+            let path = path.strip_prefix(&root).unwrap_or(path).display().to_string();
+            println!("  ✓ {path} already registers prybox's provider, so {relative} is left as it is");
+            SourceEdit::AlreadyInstalled
+        }
+        None => add_provider(&source, &provider),
+    };
+
+    match edit {
+        SourceEdit::AlreadyInstalled if registered_elsewhere.is_some() => {}
+        SourceEdit::AlreadyInstalled => println!("  ✓ {relative} already registers prybox"),
+        SourceEdit::NotFound => {
+            return Err(format!(
+                "couldn't find `Application::configure()` in {relative}. Register prybox yourself:\n\n    \
+                 .with_providers(|providers| {{ providers.add({provider}); }})"
+            ));
+        }
+        SourceEdit::Edited { source: edited, change } => {
+            if !options.dry_run {
+                std::fs::write(&source_file, &edited).map_err(|error| format!("can't write {relative}: {error}"))?;
+            }
+            println!("  ✓ {relative}: {}{change}", if options.dry_run { "would have " } else { "" });
+            print_added_lines(&source, &edited);
+        }
+    }
+
+    // 3. The models...
+    let has_database = features.iter().any(|feature| feature.starts_with("database-"));
+    match models_module(&root) {
+        Some(models_file) if has_database => {
+            let relative = models_file.strip_prefix(&root).unwrap_or(&models_file).display().to_string();
+            let source = std::fs::read_to_string(&models_file).map_err(|error| format!("can't read {relative}: {error}"))?;
+            match add_models_macro(&source) {
+                SourceEdit::AlreadyInstalled => println!("  ✓ {relative} already makes its models available to prybox"),
+                SourceEdit::NotFound => {}
+                SourceEdit::Edited { source: edited, change } => {
+                    if !options.dry_run {
+                        std::fs::write(&models_file, &edited).map_err(|error| format!("can't write {relative}: {error}"))?;
+                    }
+                    println!("  ✓ {relative}: {}{change}", if options.dry_run { "would have " } else { "" });
+                    print_added_lines(&source, &edited);
+                }
+            }
+        }
+        Some(_) => println!("  - the app has models but no database feature, so they're left alone"),
+        None => {}
+    }
+
+    // 4. The jobs...
+    let mut sources = Vec::new();
+    collect_rust_files(&root.join("src"), &mut sources);
+    let declares_jobs = |file: &PathBuf| std::fs::read_to_string(file).is_ok_and(|source| source.contains("#[job"));
+    let jobs_module = [root.join("src/jobs/mod.rs"), root.join("src/jobs.rs")].into_iter().find(|path| path.exists());
+    if let Some(jobs_file) = &jobs_module {
+        let mut files = vec![jobs_file.clone()];
+        collect_rust_files(&root.join("src/jobs"), &mut files);
+        if files.iter().any(declares_jobs) {
+            let relative = jobs_file.strip_prefix(&root).unwrap_or(jobs_file).display().to_string();
+            let source = std::fs::read_to_string(jobs_file).map_err(|error| format!("can't read {relative}: {error}"))?;
+            match add_jobs_macro(&source) {
+                SourceEdit::Edited { source: edited, change } => {
+                    if !options.dry_run {
+                        std::fs::write(jobs_file, &edited).map_err(|error| format!("can't write {relative}: {error}"))?;
+                    }
+                    println!("  ✓ {relative}: {}{change}", if options.dry_run { "would have " } else { "" });
+                    print_added_lines(&source, &edited);
+                }
+                _ => println!("  ✓ {relative} already lets scripts dispatch its jobs"),
+            }
+        }
+    }
+    // Jobs may live in any module; point out the ones `src/jobs` doesn't cover...
+    let outside: Vec<String> = sources
+        .iter()
+        .filter(|file| !file.starts_with(root.join("src/jobs")) && Some(*file) != jobs_module.as_ref())
+        .filter(|file| declares_jobs(file))
+        .filter(|file| std::fs::read_to_string(file).is_ok_and(|source| !source.contains("jobs!(")))
+        .map(|file| file.strip_prefix(&root).unwrap_or(file).display().to_string())
+        .collect();
+    if !outside.is_empty() {
+        println!(
+            "  - jobs in {} aren't covered: add `prybox::jobs!();` to the module that declares them",
+            outside.join(", ")
+        );
+    }
+
+    // 5. Services, events, and notifications: `src/lib.rs` is where Laravel discovers them too...
+    let lib_file = root.join("src/lib.rs");
+    if lib_file.exists() {
+        let source = std::fs::read_to_string(&lib_file).map_err(|error| format!("can't read src/lib.rs: {error}"))?;
+        match add_discover_macro(&source) {
+            SourceEdit::Edited { source: edited, change } => {
+                if !options.dry_run {
+                    std::fs::write(&lib_file, &edited).map_err(|error| format!("can't write src/lib.rs: {error}"))?;
+                }
+                println!("  ✓ src/lib.rs: {}{change}", if options.dry_run { "would have " } else { "" });
+                print_added_lines(&source, &edited);
+            }
+            _ => println!("  ✓ src/lib.rs already lets scripts call its services and send its events"),
+        }
+    }
+
+    let detected = {
+        let mut files = Vec::new();
+        collect_rust_files(&root.join("src"), &mut files);
+        files.iter().filter_map(|file| std::fs::read_to_string(file).ok()).find_map(|source| cargo_prybox::configured_command_name(&source))
+    };
+    let command = options.command_name.as_deref().or(detected.as_deref()).unwrap_or("pry");
+    let binary = package["targets"]
+        .as_array()
+        .and_then(|targets| targets.iter().find(|t| t["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "bin"))))
+        .and_then(|target| target["name"].as_str())
+        .unwrap_or(&name)
+        .to_owned();
+
+    // 6. The agent skill...
+    let skill_file = root.join(".agents/skills/prybox/SKILL.md");
+    if skill_file.exists() {
+        println!("  ✓ .agents/skills/prybox/SKILL.md already exists");
+    } else {
+        if !options.dry_run {
+            std::fs::create_dir_all(skill_file.parent().unwrap_or(&root)).map_err(|error| error.to_string())?;
+            std::fs::write(&skill_file, agent_skill(&binary, command)).map_err(|error| format!("can't write the agent skill: {error}"))?;
+        }
+        println!("  ✓ {} .agents/skills/prybox/SKILL.md, which teaches coding agents to query the app", if options.dry_run { "would add" } else { "added" });
+    }
+    let agents_file = root.join("AGENTS.md");
+    if let Ok(agents) = std::fs::read_to_string(&agents_file) {
+        match add_agents_note(&agents) {
+            SourceEdit::Edited { source: edited, change } => {
+                if !options.dry_run {
+                    std::fs::write(&agents_file, edited).map_err(|error| format!("can't write AGENTS.md: {error}"))?;
+                }
+                println!("  ✓ AGENTS.md: {}{change}", if options.dry_run { "would have " } else { "" });
+            }
+            _ => println!("  ✓ AGENTS.md already mentions prybox"),
+        }
+    }
+
+    println!(
+        "\nDone. Open the console with:\n\n    cargo pry                     while developing: builds if the code changed, then opens the console\n    ./{binary} {command}          in production: it's built into the binary you deploy\n\nScripts and agents: ./{binary} {command} -e 'await db.tables()' --json --read-only\n(`cargo pry` comes with this helper: `cargo install cargo-prybox` installs both.)"
+    );
+    Ok(())
+}
+
+/// The module that declares the app's `#[model]` structs: `src/models/mod.rs` or `src/models.rs`,
+/// when it or a file under `src/models/` has a model.
+fn models_module(root: &Path) -> Option<PathBuf> {
+    let module = [root.join("src/models/mod.rs"), root.join("src/models.rs")].into_iter().find(|path| path.exists())?;
+    let mut files = vec![module.clone()];
+    collect_rust_files(&root.join("src/models"), &mut files);
+    files
+        .iter()
+        .any(|file| std::fs::read_to_string(file).is_ok_and(|source| source.contains("#[model")))
+        .then_some(module)
+}
+
+/// The file that calls `Application::configure()`: `src/app.rs` in a standard app, or any other
+/// source file of the package.
+fn find_configure_source(package: &Json) -> Result<PathBuf, String> {
+    let manifest = PathBuf::from(package["manifest_path"].as_str().unwrap_or_default());
+    let root = manifest.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let conventional = root.join("src").join("app.rs");
+    if contains_configure(&conventional) {
+        return Ok(conventional);
+    }
+
+    let mut candidates = Vec::new();
+    collect_rust_files(&root.join("src"), &mut candidates);
+    candidates.sort();
+    candidates
+        .into_iter()
+        .find(|path| contains_configure(path))
+        .ok_or_else(|| {
+            "couldn't find where the app calls `Application::configure()` under src/. Register prybox yourself:\n\n    \
+             .with_providers(|providers| { providers.add(prybox::Prybox::provider()); })"
+                .into()
+        })
+}
+
+fn contains_configure(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|source| source.contains("Application::configure()"))
+}
+
+/// Print the lines the edit added, with a `+`, so the user sees exactly what changed.
+fn print_added_lines(before: &str, after: &str) {
+    let before: Vec<&str> = before.lines().collect();
+    let after: Vec<&str> = after.lines().collect();
+    let prefix = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
+    let suffix = before.iter().rev().zip(after.iter().rev()).take_while(|(a, b)| a == b).count();
+    for line in &after[prefix..after.len().saturating_sub(suffix).max(prefix)] {
+        println!("      + {line}");
+    }
+}

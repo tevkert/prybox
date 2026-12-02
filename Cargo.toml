@@ -1,0 +1,7 @@
+[workspace]
+resolver = "3"
+members = ["prybox", "prybox-macros", "cargo-prybox", "examples/demo-app"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"

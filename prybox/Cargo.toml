@@ -1,0 +1,35 @@
+[package]
+name = "prybox"
+version = "0.1.0"
+description = "An interactive REPL and production scripting console (QuickJS) for Laravel for Rust applications."
+edition = "2024"
+license = "MIT"
+rust-version = "1.99"
+repository = "https://github.com/prybox/prybox"
+readme = "../README.md"
+keywords = ["laravel", "repl", "tinker", "console", "quickjs"]
+categories = ["command-line-utilities", "development-tools"]
+
+[features]
+default = []
+# Internal: enabled by any database driver feature.
+database = []
+database-sqlite = ["database", "laravel-rust/database-sqlite"]
+database-mysql = ["database", "laravel-rust/database-mysql"]
+database-postgres = ["database", "laravel-rust/database-postgres"]
+redis = ["laravel-rust/redis"]
+s3 = ["laravel-rust/s3"]
+
+[dependencies]
+prybox-macros = { path = "../prybox-macros", version = "0.1.0" }
+inventory = "0.3"
+tracing = "0.1"
+laravel-rust = { version = "0.1.4", default-features = false }
+rquickjs = { version = "0.15", features = ["futures", "parallel"] }
+reedline = "0.53"
+nu-ansi-term = "0.50"
+comfy-table = "7.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "signal"] }
+futures-util = "0.3"

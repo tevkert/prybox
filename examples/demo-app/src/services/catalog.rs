@@ -1,0 +1,85 @@
+//! A container service found by `prybox::discover!()`, with no prybox attribute on its `impl`.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use laravel::container::{Inject, singleton};
+use laravel::db::col;
+
+use super::Library;
+use crate::models::Book;
+
+/// How the catalog searches. Not `Serialize` or `Deserialize`, so scripts can't pass or show it.
+#[derive(Default)]
+pub struct CatalogOptions {
+    pub fuzzy: bool,
+}
+
+/// Finds books by title.
+#[singleton]
+pub struct Catalog {
+    searches: AtomicU64,
+    options: CatalogOptions,
+}
+
+impl Catalog {
+    /// Titles containing `term`, at most `limit` of them.
+    pub async fn search(&self, term: String, limit: Option<u64>) -> laravel::Result<Vec<String>> {
+        self.searches.fetch_add(1, Ordering::SeqCst);
+        let books = Book::query()
+            .filter(col("title").like(format!("%{term}%")))
+            .order_by(Book::id.asc())
+            .limit(limit.unwrap_or(10))
+            .get()
+            .await?;
+        Ok(books.into_iter().map(|book| book.title).collect())
+    }
+
+    /// How many searches this process ran.
+    #[prybox::expose(read_only)]
+    pub fn searches(&self) -> u64 {
+        self.searches.load(Ordering::SeqCst)
+    }
+
+    /// The loans the library made, through another service.
+    #[prybox::expose(read_only, name = "loanCount")]
+    pub fn library_loans(&self, library: Inject<Library>) -> u64 {
+        library.loans()
+    }
+
+    /// Other books by `book`'s author, which scripts pass by key or as a record.
+    pub async fn same_author(&self, book: Book) -> laravel::Result<Vec<String>> {
+        let books = Book::query().filter(Book::user_id.eq(book.user_id) & Book::id.ne(book.id)).order_by(Book::id.asc()).get().await?;
+        Ok(books.into_iter().map(|book| book.title).collect())
+    }
+
+    /// Fails with a plain string error.
+    pub fn check(&self, title: String) -> Result<(), String> {
+        if title.is_empty() { Err("a title is required".to_owned()) } else { Ok(()) }
+    }
+
+    /// Returns something scripts can't show.
+    pub fn options(&self) -> &CatalogOptions {
+        &self.options
+    }
+
+    /// Takes something scripts can't pass, so it's left out.
+    pub fn configure(&self, options: CatalogOptions) -> bool {
+        options.fuzzy
+    }
+
+    /// Takes `&mut self`, which a shared service can't do, so it's left out.
+    pub fn reset(&mut self) {
+        self.searches = AtomicU64::new(0);
+    }
+
+    /// Internal, so it's left out.
+    pub(crate) fn internal(&self) -> bool {
+        self.options.fuzzy
+    }
+
+    /// Left out on purpose.
+    #[prybox::expose(skip)]
+    pub fn hidden(&self) -> bool {
+        self.internal()
+    }
+}

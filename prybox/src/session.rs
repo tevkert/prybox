@@ -1,0 +1,785 @@
+//! A session: one engine wired to one application.
+//!
+//! The session is the boundary between the engine and the frontends. A frontend (the `reedline`
+//! REPL, the headless runner, or a future `ratatui` TUI) creates a session, calls
+//! [`Session::eval`], and renders the [`Output`]. It never touches QuickJS or Laravel directly.
+
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
+
+use futures_util::future::BoxFuture;
+use laravel::Application;
+use serde_json::Value as Json;
+
+use std::collections::BTreeMap;
+
+use crate::builder::{FnEntry, PryboxConfig, Registration};
+use crate::expose::FunctionInfo;
+use crate::engine::{Engine, EvalError, EvalSettings, Host, HostError, Limits, LogLevel, Output};
+use crate::guard::{self, AuditEvent, AuditPhase, Mode};
+use crate::schema::SchemaInfo;
+
+/// Where `console` output goes while a script runs.
+pub type LogSink = Arc<dyn Fn(LogLevel, String) + Send + Sync>;
+
+/// How to start a session.
+#[derive(Clone)]
+pub struct SessionOptions {
+    /// The data-safety mode the session starts in.
+    pub mode: Mode,
+    /// Cancel each evaluation after this long.
+    pub timeout: Option<Duration>,
+    /// Apply the REPL's conveniences: top-level `let`/`const` may be declared again in a later
+    /// turn, and a pasted line that starts with `(` or `[` starts a new statement.
+    pub relax_declarations: bool,
+    /// Where scripts come from, for the audit hook: `repl`, `execute`, `stdin`, or `file`.
+    pub origin: String,
+    /// Where `console.log` and friends go.
+    pub log_sink: LogSink,
+    /// Define a global query proxy per table, such as `Books`, when the configuration allows.
+    pub table_proxies: bool,
+}
+
+impl std::fmt::Debug for SessionOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionOptions")
+            .field("mode", &self.mode)
+            .field("timeout", &self.timeout)
+            .field("relax_declarations", &self.relax_declarations)
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Normal,
+            timeout: None,
+            relax_declarations: false,
+            origin: "execute".into(),
+            log_sink: Arc::new(|_, _| {}),
+            table_proxies: true,
+        }
+    }
+}
+
+/// The state that framework calls share.
+pub(crate) struct State {
+    pub app: Application,
+    pub config: Arc<PryboxConfig>,
+    pub schema: RwLock<SchemaInfo>,
+    pub log_sink: LogSink,
+    /// Every function scripts may call: `#[prybox::expose]` ones, then `.with_fn` ones, which win.
+    pub functions: BTreeMap<String, FnEntry>,
+    /// What scripts and `/fns` see of each function.
+    pub function_info: Vec<FunctionInfo>,
+    /// The jobs scripts may dispatch: those `prybox::jobs!()` found, and `.with_job` ones.
+    pub jobs: Vec<crate::builder::JobEntry>,
+    /// The models `prybox::models!()` registered.
+    #[cfg(feature = "database")]
+    pub models: Vec<crate::models::ModelOps>,
+    /// Open transactions, outermost first: the session's rollback transaction in read-only and
+    /// dry-run modes, then any `db.transaction(..)` the script opened.
+    #[cfg(feature = "database")]
+    pub transactions: tokio::sync::Mutex<Vec<laravel::db::AnyTransaction<'static>>>,
+    /// How many of `transactions` the session itself opened: one per connection it covers.
+    #[cfg(feature = "database")]
+    pub session_transactions: std::sync::atomic::AtomicUsize,
+    /// The connections the running dry run can roll back, by connection name.
+    pub covered: guard::Covered,
+    /// The schemas of named connections, introspected when a script first uses them.
+    #[cfg(feature = "database")]
+    pub schemas: RwLock<BTreeMap<String, SchemaInfo>>,
+    /// The named connections this session has used, which later dry runs cover from the start.
+    #[cfg(feature = "database")]
+    pub known_connections: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// Open `chunk`/`lazy` page streams, by handle. The evaluation's end drops any left.
+    #[cfg(feature = "database")]
+    pub cursors: tokio::sync::Mutex<std::collections::HashMap<u64, crate::models::Pages>>,
+    #[cfg(feature = "database")]
+    pub next_cursor: std::sync::atomic::AtomicU64,
+    /// Connections a dry run couldn't open on its own, which later dry runs don't wait for again
+    /// unless the script uses them.
+    #[cfg(feature = "database")]
+    pub unavailable: std::sync::Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl State {
+    /// The mode of the evaluation that is running.
+    pub fn mode(&self) -> Mode {
+        guard::current().unwrap_or(Mode::Normal)
+    }
+
+    /// Run a database future inside the innermost open transaction, so it joins it.
+    #[cfg(feature = "database")]
+    pub async fn in_transaction<T, F>(&self, future: F) -> laravel::Result<T>
+    where
+        F: Future<Output = laravel::Result<T>> + Send,
+        T: Send,
+    {
+        let mut transactions = self.transactions.lock().await;
+        match transactions.last_mut() {
+            Some(transaction) => transaction.scope(async move |_| future.await).await,
+            None => {
+                drop(transactions);
+                future.await
+            }
+        }
+    }
+
+    /// The connection a script names, or `None` for the default connection, under any name.
+    #[cfg(feature = "database")]
+    pub fn connection_key(&self, name: Option<&str>) -> Option<String> {
+        let name = name?;
+        (name != self.app.config().database.default).then(|| name.to_owned())
+    }
+
+    /// Run `read` on a connection's schema: the default one's, or a named one's once
+    /// [`prepare_connection`](Self::prepare_connection) loaded it.
+    #[cfg(feature = "database")]
+    pub fn with_schema<R>(&self, connection: Option<&str>, read: impl FnOnce(&SchemaInfo) -> R) -> R {
+        match self.connection_key(connection) {
+            None => read(&self.schema.read().unwrap_or_else(PoisonError::into_inner)),
+            Some(name) => {
+                let schemas = self.schemas.read().unwrap_or_else(PoisonError::into_inner);
+                match schemas.get(&name) {
+                    Some(schema) => read(schema),
+                    None => read(&SchemaInfo::default()),
+                }
+            }
+        }
+    }
+
+    /// Get a named connection ready for a script: introspect its schema the first time, and in a
+    /// dry run, open a transaction on it to roll back.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a dry run can't cover the connection.
+    #[cfg(feature = "database")]
+    pub async fn prepare_connection(&self, connection: Option<&str>) -> laravel::Result<()> {
+        let Some(name) = self.connection_key(connection) else { return Ok(()) };
+        laravel::db::connection(&name)?;
+        self.known_connections.lock().unwrap_or_else(PoisonError::into_inner).insert(name.clone());
+        let loaded = self.schemas.read().unwrap_or_else(PoisonError::into_inner).contains_key(&name);
+        // Cover first, so introspecting joins the dry run's transaction rather than waiting for
+        // another pooled connection...
+        self.cover(&name).await?;
+        if !loaded {
+            let schema = self.in_transaction(async { Ok(crate::schema::introspect(Some(&name)).await) }).await?;
+            self.schemas.write().unwrap_or_else(PoisonError::into_inner).insert(name.clone(), schema);
+        }
+        Ok(())
+    }
+
+    /// Forget a named connection's schema, after a script changed it.
+    #[cfg(feature = "database")]
+    pub fn forget_schema(&self, connection: Option<&str>) {
+        if let Some(name) = self.connection_key(connection) {
+            self.schemas.write().unwrap_or_else(PoisonError::into_inner).remove(&name);
+        }
+    }
+
+    /// In a dry run, open a transaction on connection `name` that the evaluation's end rolls back.
+    ///
+    /// The transaction begins inside the innermost open one, so Laravel's queries on any covered
+    /// connection join their own: each root transaction remembers the one it began in.
+    #[cfg(feature = "database")]
+    pub async fn cover(&self, name: &str) -> laravel::Result<()> {
+        if self.mode() != Mode::DryRun {
+            return Ok(());
+        }
+        let connection = laravel::db::connection(name)?;
+        let key = connection.name().to_owned();
+        if self.covered.lock().unwrap_or_else(PoisonError::into_inner).contains(&key) {
+            return Ok(());
+        }
+        let mut transactions = self.transactions.lock().await;
+        let own = self.session_transactions.load(std::sync::atomic::Ordering::SeqCst);
+        if transactions.len() > own {
+            return Err(laravel::Error::msg(format!(
+                "the dry run can only roll back the `{name}` connection if the script uses it before db.transaction(); \
+                 use db.connection(\"{name}\") first"
+            )));
+        }
+        self.covered.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone());
+        let begun = match transactions.last_mut() {
+            Some(outer) => outer.scope(async |_| connection.begin().await).await,
+            None => connection.begin().await,
+        };
+        match begun {
+            Ok(transaction) => {
+                transactions.push(transaction);
+                self.session_transactions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+            Err(error) => {
+                self.covered.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+                Err(error)
+            }
+        }
+    }
+
+    /// Without a database, there's no transaction to join.
+    #[cfg(not(feature = "database"))]
+    pub async fn in_transaction<T, F>(&self, future: F) -> laravel::Result<T>
+    where
+        F: Future<Output = laravel::Result<T>> + Send,
+    {
+        future.await
+    }
+}
+
+struct SessionHost(Arc<State>);
+
+impl Host for SessionHost {
+    fn call(&self, name: String, args: Vec<Json>) -> BoxFuture<'static, Result<Json, HostError>> {
+        Box::pin(crate::panic_guard::Guarded::new(Box::pin(crate::bindings::dispatch(Arc::clone(&self.0), name, args))))
+    }
+
+    fn log(&self, level: LogLevel, message: String) {
+        (self.0.log_sink)(level, message);
+    }
+}
+
+/// The functions scripts may call, what scripts see of them, and the exposed names that a
+/// `.with_fn` of the same name replaced.
+fn functions(config: &PryboxConfig) -> (BTreeMap<String, FnEntry>, Vec<FunctionInfo>, Vec<String>) {
+    let mut functions = BTreeMap::new();
+    let mut info: BTreeMap<String, FunctionInfo> = BTreeMap::new();
+    for exposed in crate::expose::registered() {
+        let call = exposed.call;
+        let entry = FnEntry { read_only: exposed.read_only, call: Arc::new(move |app, args| call(app, args)) };
+        functions.insert(exposed.name.to_owned(), entry);
+        info.insert(
+            exposed.name.to_owned(),
+            FunctionInfo {
+                name: exposed.name.to_owned(),
+                params: exposed.params.iter().map(|(name, ty)| ((*name).to_owned(), (*ty).to_owned())).collect(),
+                doc: exposed.doc.to_owned(),
+                read_only: exposed.read_only,
+                source: "expose",
+            },
+        );
+    }
+
+    let mut shadowed = Vec::new();
+    for (name, entry) in &config.functions {
+        if functions.insert(name.clone(), entry.clone()).is_some() {
+            shadowed.push(name.clone());
+        }
+        info.insert(
+            name.clone(),
+            FunctionInfo { name: name.clone(), params: Vec::new(), doc: String::new(), read_only: entry.read_only, source: "with_fn" },
+        );
+    }
+
+    (functions, info.into_values().collect(), shadowed)
+}
+
+/// An evaluation's result, and how long it took.
+#[derive(Clone, Debug)]
+pub struct Evaluation {
+    /// The value of the script's last expression, or the error it threw.
+    pub result: Result<Output, EvalError>,
+    /// How long the evaluation took.
+    pub duration: Duration,
+    /// The mode it ran in.
+    pub mode: Mode,
+    /// Database transactions the script left open, which the session rolled back.
+    pub abandoned_transactions: usize,
+}
+
+/// A scripting session for one application.
+pub struct Session {
+    engine: Engine,
+    state: Arc<State>,
+    mode: Mutex<Mode>,
+    settings: Mutex<EvalSettings>,
+    origin: String,
+    table_proxies: bool,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session").field("mode", &self.mode()).finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    /// Start a session for `app`, with the prybox configuration its service provider registered.
+    ///
+    /// Call it inside the application's context: a console command, or [`Application::scope`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when prybox's provider isn't registered, or the engine can't start.
+    pub async fn start(app: &Application, options: SessionOptions) -> laravel::Result<Self> {
+        let registration = laravel::resolve::<Registration>().await.map_err(|_| {
+            laravel::Error::msg("prybox isn't registered: add `prybox::Prybox::provider()` with `with_providers`")
+        })?;
+
+        #[cfg(feature = "database")]
+        if registration.guard_installed.set(()).is_ok() {
+            let manager = laravel::resolve::<laravel::db::DatabaseManager>().await?;
+            guard::install_database_guard(&manager);
+        }
+
+        let config = Arc::clone(&registration.config);
+        let (functions, function_info, shadowed) = functions(&config);
+        for name in shadowed {
+            (options.log_sink)(
+                LogLevel::Warn,
+                format!("prybox: `{name}` is both `#[prybox::expose]`d and registered with `.with_fn`; the `.with_fn` one wins"),
+            );
+        }
+
+        #[cfg(feature = "database")]
+        let schema = crate::schema::introspect(None).await;
+        #[cfg(not(feature = "database"))]
+        let schema = SchemaInfo::default();
+
+        let state = Arc::new(State {
+            app: app.clone(),
+            config: Arc::clone(&config),
+            schema: RwLock::new(schema),
+            log_sink: options.log_sink.clone(),
+            functions,
+            function_info,
+            jobs: crate::jobs::merged(&config.jobs),
+            #[cfg(feature = "database")]
+            models: crate::models::registered(),
+            #[cfg(feature = "database")]
+            transactions: tokio::sync::Mutex::new(Vec::new()),
+            #[cfg(feature = "database")]
+            session_transactions: std::sync::atomic::AtomicUsize::new(0),
+            covered: guard::Covered::default(),
+            #[cfg(feature = "database")]
+            schemas: RwLock::new(BTreeMap::new()),
+            #[cfg(feature = "database")]
+            known_connections: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            #[cfg(feature = "database")]
+            unavailable: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            #[cfg(feature = "database")]
+            cursors: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+            #[cfg(feature = "database")]
+            next_cursor: std::sync::atomic::AtomicU64::new(1),
+        });
+
+        let mut features = Vec::new();
+        if cfg!(feature = "database") {
+            features.push("database");
+        }
+        if cfg!(feature = "redis") {
+            features.push("redis");
+        }
+
+        let host: Arc<dyn Host> = Arc::new(SessionHost(Arc::clone(&state)));
+        let engine = Engine::new(host, &features, Limits { memory: config.memory_limit })
+            .await
+            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+
+        let session = Self {
+            engine,
+            state,
+            mode: Mutex::new(options.mode),
+            settings: Mutex::new(EvalSettings { timeout: options.timeout, relax_declarations: options.relax_declarations }),
+            origin: options.origin,
+            table_proxies: options.table_proxies && config.table_proxies,
+        };
+
+        session.install_globals().await?;
+
+        Ok(session)
+    }
+
+    async fn install_globals(&self) -> laravel::Result<()> {
+        let functions: Vec<&String> = self.state.functions.keys().collect();
+        self.engine
+            .internal("installFunctions", serde_json::to_string(&functions)?)
+            .await
+            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+
+        // Models before table proxies, so `User` is the model even if a table is named `user`...
+        #[cfg(feature = "database")]
+        {
+            let models: Vec<Json> = self
+                .state
+                .models
+                .iter()
+                .map(|model| {
+                    serde_json::json!({
+                        "name": model.name,
+                        "table": model.table,
+                        "key": model.key,
+                        "relations": model.relations,
+                        "columns": model.columns,
+                        "secretColumns": model.secret_columns,
+                        "hasFactory": model.has_factory,
+                        "factoryStates": model.factory_states,
+                        "conditionScopes": model.condition_scopes,
+                        "builderScopes": model.builder_scopes,
+                        "methods": model.methods.iter().map(|method| serde_json::json!({
+                            "name": method.name,
+                            "onRecord": method.on_record,
+                        })).collect::<Vec<_>>(),
+                        "related": model.relations.iter().filter_map(|relation| {
+                            let table = (model.relation)(relation)?.table;
+                            let related = self.state.models.iter().find(|other| other.table == table)?;
+                            Some((relation.to_string(), serde_json::json!(related.name)))
+                        }).collect::<serde_json::Map<_, _>>(),
+                    })
+                })
+                .collect();
+            self.engine
+                .internal("installModels", serde_json::to_string(&models)?)
+                .await
+                .map_err(|error| laravel::Error::msg(error.to_string()))?;
+        }
+
+        if self.table_proxies {
+            let names = self.schema().table_names();
+            let installed = self
+                .engine
+                .internal("installTables", serde_json::to_string(&names)?)
+                .await
+                .map_err(|error| laravel::Error::msg(error.to_string()))?
+                .unwrap_or_default();
+            let installed: Vec<(String, String)> = serde_json::from_str(&installed).unwrap_or_default();
+
+            let mut schema = self.state.schema.write().unwrap_or_else(PoisonError::into_inner);
+            for (proxy, table) in installed {
+                if let Some(info) = schema.tables.iter_mut().find(|info| info.name == table) {
+                    info.proxy = Some(proxy);
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Evaluate `source`, with the session's mode, timeout, transaction, and audit hook.
+    pub async fn eval(&self, source: &str) -> Evaluation {
+        let mode = self.mode();
+        let settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        self.audit(AuditPhase::Started, source, mode, None, None);
+        let started = Instant::now();
+
+        let (result, abandoned_transactions) = guard::scope(mode, Arc::clone(&self.state.covered), async {
+            #[cfg(feature = "database")]
+            if mode.rolls_back() {
+                if let Err(error) = self.begin_session_transaction(source).await {
+                    return (Err(EvalError::Thrown { name: "DatabaseError".into(), message: error, stack: None }), 0);
+                }
+            }
+
+            let result = self.engine.eval(source, &settings).await;
+            let abandoned = self.finish_transactions().await;
+            (result, abandoned)
+        })
+        .await;
+
+        let duration = started.elapsed();
+        let error = result.as_ref().err().map(ToString::to_string);
+        self.audit(AuditPhase::Finished, source, mode, Some(duration), error);
+
+        Evaluation { result, duration, mode, abandoned_transactions }
+    }
+
+    /// Open the transactions that read-only and dry-run evaluations roll back: on the default
+    /// connection, and in a dry run also on every connection the script may write to that the
+    /// session knows of: the models', the ones it used before, and the ones the script names.
+    #[cfg(feature = "database")]
+    async fn begin_session_transaction(&self, source: &str) -> Result<(), String> {
+        let connection = laravel::db::default_connection().map_err(|error| format!("{error:#}"))?;
+        let name = connection.name().to_owned();
+        self.state.covered.lock().unwrap_or_else(PoisonError::into_inner).insert(name.clone());
+        let transaction = connection.begin().await.map_err(|error| format!("{error:#}"))?;
+        self.state.transactions.lock().await.push(transaction);
+        self.state.session_transactions.store(1, std::sync::atomic::Ordering::SeqCst);
+
+        if self.state.mode() == Mode::DryRun {
+            let mut names: std::collections::BTreeSet<String> =
+                self.state.models.iter().filter_map(|model| model.connection.map(str::to_owned)).collect();
+            names.extend(self.state.known_connections.lock().unwrap_or_else(PoisonError::into_inner).iter().cloned());
+            let named = named_connections(source);
+            names.extend(named.iter().cloned());
+            for name in names {
+                if self.state.connection_key(Some(&name)).is_none() {
+                    continue;
+                }
+                let unavailable = || self.state.unavailable.lock().unwrap_or_else(PoisonError::into_inner);
+                if unavailable().contains(&name) && !named.contains(&name) {
+                    continue;
+                }
+                // A connection that can't open now is left uncovered: the guard refuses writes to it...
+                if self.state.cover(&name).await.is_err() {
+                    unavailable().insert(name);
+                } else {
+                    unavailable().remove(&name);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Roll back every transaction still open: the session's own, and any the script abandoned,
+    /// such as when it timed out inside `db.transaction`. Returns how many the script abandoned.
+    async fn finish_transactions(&self) -> usize {
+        #[cfg(feature = "database")]
+        {
+            // Pages left open by a script that stopped early, threw, or timed out...
+            self.state.cursors.lock().await.clear();
+            let mut transactions = self.state.transactions.lock().await;
+            let own = self.state.session_transactions.swap(0, std::sync::atomic::Ordering::SeqCst);
+            self.state.covered.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            let abandoned = transactions.len().saturating_sub(own);
+            while let Some(transaction) = transactions.pop() {
+                if let Err(error) = transaction.rollback().await {
+                    (self.state.log_sink)(LogLevel::Error, format!("prybox: rolling back failed: {error:#}"));
+                }
+            }
+            abandoned
+        }
+        #[cfg(not(feature = "database"))]
+        0
+    }
+
+    fn audit(&self, phase: AuditPhase, source: &str, mode: Mode, duration: Option<Duration>, error: Option<String>) {
+        let config = &self.state.config;
+        if config.audit.is_none() && config.audit_log == crate::guard::AuditLog::Off {
+            return;
+        }
+        let app = self.state.app.config();
+        let environment = app.app.env.as_str().to_owned();
+        let event = AuditEvent {
+            phase,
+            source: source.to_owned(),
+            mode,
+            origin: self.origin.clone(),
+            user: std::env::var("USER").or_else(|_| std::env::var("USERNAME")).ok(),
+            duration,
+            duration_ms: duration.map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
+            error,
+            at: laravel::time::Timestamp::now().to_string(),
+            environment,
+        };
+
+        if let Some(hook) = &config.audit {
+            hook(&event);
+        }
+        let base = &app.app.base_path;
+        let auto_file = (event.environment == "production").then(|| base.join("storage/logs/prybox.log"));
+        if let Err(problem) = crate::guard::record(&config.audit_log, auto_file.as_deref(), base, &event) {
+            (self.state.log_sink)(LogLevel::Warn, format!("prybox: the audit log failed: {problem}"));
+        }
+    }
+
+    /// A handle that cancels the running evaluation from another thread, such as on Ctrl+C.
+    #[must_use]
+    pub fn cancel_handle(&self) -> crate::engine::CancelHandle {
+        self.engine.cancel_handle()
+    }
+
+    /// The mode the next evaluation runs in.
+    #[must_use]
+    pub fn mode(&self) -> Mode {
+        *self.mode.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Change the mode for later evaluations.
+    pub fn set_mode(&self, mode: Mode) {
+        *self.mode.lock().unwrap_or_else(PoisonError::into_inner) = mode;
+    }
+
+    /// The timeout for later evaluations.
+    #[must_use]
+    pub fn timeout(&self) -> Option<Duration> {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner).timeout
+    }
+
+    /// Change the timeout for later evaluations.
+    pub fn set_timeout(&self, timeout: Option<Duration>) {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner).timeout = timeout;
+    }
+
+    /// Every function scripts may call, with its parameters and docs.
+    #[must_use]
+    pub fn functions(&self) -> &[FunctionInfo] {
+        &self.state.function_info
+    }
+
+    /// The models scripts may use, as `(name, table, relations)`.
+    #[must_use]
+    pub fn models(&self) -> Vec<(String, String, Vec<String>)> {
+        #[cfg(feature = "database")]
+        {
+            self.state
+                .models
+                .iter()
+                .map(|model| (model.name.to_owned(), model.table.to_owned(), model.relations.iter().map(|r| (*r).to_owned()).collect()))
+                .collect()
+        }
+        #[cfg(not(feature = "database"))]
+        Vec::new()
+    }
+
+    /// The jobs scripts may dispatch, as `(type name, queue name)`.
+    #[must_use]
+    pub fn jobs(&self) -> Vec<(String, String)> {
+        self.state.jobs.iter().map(|job| (job.short_name.clone(), job.name.to_owned())).collect()
+    }
+
+    /// Each model with a factory, and the factory's states.
+    #[must_use]
+    pub fn factories(&self) -> Vec<(String, Vec<String>)> {
+        #[cfg(feature = "database")]
+        {
+            self.state
+                .models
+                .iter()
+                .filter(|model| model.has_factory)
+                .map(|model| (model.name.to_owned(), model.factory_states.iter().map(|s| (*s).to_owned()).collect()))
+                .collect()
+        }
+        #[cfg(not(feature = "database"))]
+        Vec::new()
+    }
+
+    /// Each model with methods scripts may call, and their names: `record.name()` or `Model.name()`.
+    #[must_use]
+    pub fn model_methods(&self) -> Vec<(String, Vec<String>)> {
+        #[cfg(feature = "database")]
+        {
+            self.state
+                .models
+                .iter()
+                .filter(|model| !model.methods.is_empty())
+                .map(|model| {
+                    let names = model
+                        .methods
+                        .iter()
+                        .map(|method| if method.on_record { format!(".{}()", method.name) } else { format!("{}.{}()", model.name, method.name) })
+                        .collect();
+                    (model.name.to_owned(), names)
+                })
+                .collect()
+        }
+        #[cfg(not(feature = "database"))]
+        Vec::new()
+    }
+
+    /// Each model with scopes, and their names: condition scopes, then builder scopes.
+    #[must_use]
+    pub fn scopes(&self) -> Vec<(String, Vec<String>)> {
+        #[cfg(feature = "database")]
+        {
+            self.state
+                .models
+                .iter()
+                .filter(|model| !model.condition_scopes.is_empty() || !model.builder_scopes.is_empty())
+                .map(|model| {
+                    (model.name.to_owned(), model.condition_scopes.iter().chain(model.builder_scopes).map(|s| (*s).to_owned()).collect())
+                })
+                .collect()
+        }
+        #[cfg(not(feature = "database"))]
+        Vec::new()
+    }
+
+    /// The schema the session introspected.
+    #[must_use]
+    pub fn schema(&self) -> SchemaInfo {
+        self.state.schema.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Introspect the database again, such as after running a migration, and define proxies for
+    /// new tables.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the engine can't define the proxies.
+    pub async fn reload_schema(&self) -> laravel::Result<()> {
+        #[cfg(feature = "database")]
+        {
+            let schema = crate::schema::introspect(None).await;
+            *self.state.schema.write().unwrap_or_else(PoisonError::into_inner) = schema;
+            self.state.schemas.write().unwrap_or_else(PoisonError::into_inner).clear();
+        }
+        self.install_globals().await
+    }
+
+    /// The prybox configuration.
+    #[must_use]
+    pub fn config(&self) -> &PryboxConfig {
+        &self.state.config
+    }
+
+    /// The application.
+    #[must_use]
+    pub fn app(&self) -> &Application {
+        &self.state.app
+    }
+
+    /// The variables the script defined, as `(name, type, preview)`.
+    pub async fn user_variables(&self) -> Vec<(String, String, String)> {
+        let Ok(Some(json)) = self.engine.internal("userVariables", String::new()).await else {
+            return Vec::new();
+        };
+        let variables: Vec<Json> = serde_json::from_str(&json).unwrap_or_default();
+        variables
+            .iter()
+            .map(|variable| {
+                let field = |key: &str| variable[key].as_str().unwrap_or_default().to_owned();
+                (field("name"), field("type"), field("value"))
+            })
+            .collect()
+    }
+
+    /// The last error the script threw, with its full stack, as `(name, message, stack)`.
+    pub async fn last_error(&self) -> Option<(String, String, String)> {
+        let json = self.engine.internal("lastError", String::new()).await.ok()??;
+        let error: Json = serde_json::from_str(&json).ok()?;
+        let field = |key: &str| error[key].as_str().unwrap_or_default().to_owned();
+        Some((field("name"), field("message"), field("stack")))
+    }
+
+    /// Every global name, with the members of global objects, for tab completion.
+    pub async fn completion_index(&self) -> Vec<(String, Vec<String>)> {
+        let Ok(Some(json)) = self.engine.internal("completionIndex", String::new()).await else {
+            return Vec::new();
+        };
+        let index: serde_json::Map<String, Json> = serde_json::from_str(&json).unwrap_or_default();
+        index
+            .into_iter()
+            .map(|(name, members)| {
+                let members = members
+                    .as_array()
+                    .map(|members| members.iter().filter_map(|m| m.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default();
+                (name, members)
+            })
+            .collect()
+    }
+}
+
+/// The connection names a script spells out, as in `db.connection("reporting")`, so a dry run can
+/// open their transactions before the script runs.
+#[cfg(feature = "database")]
+fn named_connections(source: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = source;
+    while let Some(at) = rest.find("connection(") {
+        rest = &rest[at + "connection(".len()..];
+        let trimmed = rest.trim_start();
+        let Some(quote) = trimmed.chars().next().filter(|c| matches!(c, '"' | '\'' | '`')) else { continue };
+        if let Some(end) = trimmed[1..].find(quote) {
+            let name = &trimmed[1..=end];
+            if !name.is_empty() && !name.contains("${") {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    names
+}

@@ -1,0 +1,138 @@
+//! # prybox
+//!
+//! An interactive REPL and production scripting console for [Laravel for Rust] applications: a
+//! single-binary, compiler-free alternative to `artisan tinker`, scripted in JavaScript on an
+//! embedded QuickJS engine.
+//!
+//! ```no_run
+//! use laravel::Application;
+//!
+//! Application::configure()
+//!     .with_providers(|providers| {
+//!         providers.add(prybox::Prybox::provider());
+//!     });
+//! ```
+//!
+//! Then run `./app pry` for the REPL, or `./app pry -e 'await Books.count()' --json --read-only`
+//! from a script or an agent. See the README for the full tour.
+//!
+//! The crate is layered so each part can be reused on its own:
+//!
+//! - [`engine`]: QuickJS with top-level `await`, timeouts, and a JSON bridge to a [`engine::Host`].
+//!   It knows nothing about Laravel or terminals.
+//! - [`Session`]: the host that wires the engine to an [`Application`](laravel::Application),
+//!   with read-only and dry-run [guards](guard), schema introspection, and auditing.
+//! - Frontends: the `reedline` REPL and the headless runner, which only talk to a [`Session`].
+//!
+//! [Laravel for Rust]: https://github.com/laravel/rust-framework
+
+#![warn(missing_docs)]
+
+mod bindings;
+mod builder;
+mod command;
+#[cfg(feature = "database")]
+mod convert;
+mod debug_json;
+pub mod engine;
+mod events;
+pub mod expose;
+mod jobs;
+pub mod guard;
+pub mod headless;
+pub mod output;
+mod panic_guard;
+#[cfg(feature = "database")]
+pub mod models;
+mod repl;
+pub mod schema;
+mod session;
+
+pub use builder::{Prybox, PryboxBuilder, PryboxConfig, PryboxServiceProvider, Registration};
+pub use command::{Pry, PryArgs};
+pub use engine::{EvalError, Output};
+pub use guard::{AuditEvent, AuditLog, AuditPhase, Mode};
+pub use session::{Evaluation, LogSink, Session, SessionOptions};
+
+/// Expose an async (or plain) function to scripts, as `reparseBook(1)` for `reparse_book`.
+///
+/// ```ignore
+/// /// Parse a book's text again.
+/// #[prybox::expose]
+/// pub async fn reparse_book(id: i64) -> laravel::Result<Book> { .. }
+///
+/// #[prybox::expose(name = "stats", read_only)]
+/// pub async fn book_stats(app: &laravel::Application) -> laravel::Result<serde_json::Value> { .. }
+/// ```
+///
+/// Parameters come from the script's arguments, through `serde`, except `&Application` and
+/// `Inject<T>`, which prybox fills in. The result must implement `Serialize`. `read_only` lets
+/// read-only and dry-run sessions call it. Functions are found automatically; a `.with_fn(..)`
+/// of the same name wins.
+pub use prybox_macros::expose;
+
+/// Make the app's container services, events, and notifications available to scripts. Place it
+/// once in `src/lib.rs`: `prybox::discover!();`. `cargo prybox install` adds it for you.
+///
+/// At compile time it reads the crate's source and finds:
+///
+/// - Each `#[singleton]` and `#[bind]` service (structs, and factory functions by the type they
+///   return). Every `pub fn` taking `&self` in the service's own `impl` blocks becomes a method,
+///   as in `Billing.refund(42)`, that resolves the service from the container and calls it.
+///   Methods it can't call from a script (`&mut self`, generic, or with parameters serde can't
+///   obviously read) are left out, and every method counts as a write until it's marked
+///   `#[prybox::expose(read_only)]`. A method marked `#[prybox::expose(skip)]` is left out;
+///   `#[prybox::expose(name = "..")]` renames it. A service whose `impl` carries
+///   `#[prybox::expose]` is exposed only through that.
+/// - Each event: structs that derive `Event`, and the types `#[listener]`s take. Scripts dispatch
+///   them with `events.dispatch("OrderShipped", { order: 5 })`.
+/// - Each `impl Notification<M> for T` whose notifiable `M` is a model. Scripts send them with
+///   `notify(user, "InvoicePaid", { amount: 5 })`.
+///
+/// Events and notifications are built from the script's fields: through `Queueable` when the type
+/// derives it (model fields take keys), or else through `serde`.
+pub use prybox_macros::discover;
+
+/// Let scripts dispatch every `#[job]` in this module (and its submodules) by name, as in
+/// `queue.dispatch("ReindexBook", { book: 5 })`. Place it once in `src/jobs/mod.rs`:
+/// `prybox::jobs!();`. `cargo prybox install` adds it for you.
+pub use prybox_macros::jobs;
+
+/// Make every `#[model]` struct in this module (and its submodules) available to scripts as a
+/// global, such as `User`, whose writes go through the model. Place it once in
+/// `src/models/mod.rs`: `prybox::models!();`. `cargo prybox install` adds it for you.
+#[cfg(feature = "database")]
+pub use prybox_macros::models;
+
+#[doc(hidden)]
+pub mod __private {
+    pub use futures_util::future::BoxFuture;
+    pub use inventory;
+    pub use serde_json::{Map, Value as Json};
+
+    pub use crate::builder::DispatchOptions;
+    pub use crate::expose::FnRegistration;
+    pub use crate::jobs::{JobRegistration, restored};
+    pub use crate::events::support::{
+        Build, BuildDeserialize, BuildFallback, BuildQueueable, DebugFallback, DebugOutput, Debugged,
+    };
+    pub use crate::events::{ConfigSectionRegistration, EventRegistration, NotificationRegistration};
+    pub use crate::expose::support::{
+        Arg, ArgDeserialize, ArgModel, ArgOptionalModel, FailDisplay, FailFallback, FailInto, Failure, ShowFallback,
+        ShowSerialize, Shown, argument, result,
+    };
+    #[cfg(feature = "database")]
+    pub use crate::models::ModelMethod;
+    #[cfg(feature = "database")]
+    pub use crate::models::support::{
+        ActAs, ActAsFallback, ActAsUser, Count, CountFallback, CountRelation, find, model_argument, model_json, optional_model_argument,
+    };
+    #[cfg(feature = "database")]
+    pub use crate::models::support::{
+        Load, LoadEager, LoadFallback, Parse, ParseDeserialize, ParseFallback, Relate, RelateFallback, RelateHandle,
+        embedded, encrypted,
+        encrypted_optional, none_of, secret_text, secret_text_optional, unknown_column, unknown_relation, unknown_state,
+    };
+    #[cfg(feature = "database")]
+    pub use crate::models::{ModelRegistration, PryModel, RelationHandle, ops};
+}

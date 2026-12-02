@@ -1,0 +1,238 @@
+//! Functions an application exposes to scripts with `#[prybox::expose]`.
+//!
+//! The attribute registers each function statically, the way Laravel registers `#[command]`
+//! functions, so a session finds them all without any configuration. A function registered with
+//! `.with_fn(..)` under the same name wins, as application configuration overrides discovery.
+
+use futures_util::future::BoxFuture;
+use laravel::Application;
+use serde_json::Value as Json;
+
+/// A function that `#[prybox::expose]` registered.
+#[doc(hidden)]
+pub struct FnRegistration {
+    /// The script's name for it, such as `reparseBook`.
+    pub name: &'static str,
+    /// Where it's defined, such as `app::services::books::reparse_book`.
+    pub path: &'static str,
+    /// Whether read-only and dry-run sessions may call it.
+    pub read_only: bool,
+    /// Its script parameters, as `(name, Rust type)`.
+    pub params: &'static [(&'static str, &'static str)],
+    /// Its doc comment.
+    pub doc: &'static str,
+    pub call: fn(Application, Vec<Json>) -> BoxFuture<'static, laravel::Result<Json>>,
+}
+
+inventory::collect!(FnRegistration);
+
+/// Every registered function, by name.
+pub(crate) fn registered() -> Vec<&'static FnRegistration> {
+    let mut functions: Vec<&FnRegistration> = inventory::iter::<FnRegistration>.into_iter().collect();
+    functions.sort_by_key(|function| function.name);
+    functions
+}
+
+/// What a session knows about one script function, for `/fns` and completion.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct FunctionInfo {
+    /// The script's name for it.
+    pub name: String,
+    /// Its parameters, as `(name, Rust type)`. Empty for `.with_fn` functions, whose arguments
+    /// prybox can't see.
+    pub params: Vec<(String, String)>,
+    /// Its doc comment.
+    pub doc: String,
+    /// Whether read-only and dry-run sessions may call it.
+    pub read_only: bool,
+    /// `expose` for `#[prybox::expose]`, `with_fn` for the builder.
+    pub source: &'static str,
+}
+
+/// Helpers the generated code calls. Not a public API.
+#[doc(hidden)]
+pub mod support {
+    use futures_util::future::BoxFuture;
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+    use serde_json::Value as Json;
+
+    /// The script's argument at `index` as the parameter's type. A missing argument is `null`,
+    /// so `Option` parameters may be left out.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the argument doesn't fit the parameter's type.
+    pub fn argument<T: DeserializeOwned>(args: &[Json], index: usize, function: &str, param: &str) -> laravel::Result<T> {
+        let value = args.get(index).cloned().unwrap_or(Json::Null);
+        serde_json::from_value(value).map_err(|error| {
+            laravel::Error::msg(format!("{function}(): argument {} (`{param}`) doesn't fit: {error}", index + 1))
+        })
+    }
+
+    /// A function's result as JSON.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the result can't be shown as JSON.
+    pub fn result<T: Serialize>(value: &T) -> laravel::Result<Json> {
+        serde_json::to_value(value).map_err(|error| laravel::Error::msg(format!("can't show the result as JSON: {error}")))
+    }
+
+    // An exposed function's parameter is filled from the script's argument: a model by its key
+    // or a record, anything else through serde. Calling `(&&&Arg::<T>::new()).script_argument(..)`
+    // picks the first that fits `T` by autoref specialization.
+
+    /// A parameter of type `T`, on its way from the script.
+    pub struct Arg<T>(std::marker::PhantomData<T>);
+
+    impl<T> Arg<T> {
+        #[must_use]
+        pub const fn new() -> Self {
+            Self(std::marker::PhantomData)
+        }
+    }
+
+    impl<T> Default for Arg<T> {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    /// A model parameter, found by its key.
+    pub trait ArgModel {
+        type Value;
+        fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str)
+        -> BoxFuture<'static, laravel::Result<Self::Value>>;
+    }
+
+    /// An optional model parameter.
+    pub trait ArgOptionalModel {
+        type Value;
+        fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str)
+        -> BoxFuture<'static, laravel::Result<Self::Value>>;
+    }
+
+    /// Any other parameter, through serde.
+    pub trait ArgDeserialize {
+        type Value;
+        fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str)
+        -> BoxFuture<'static, laravel::Result<Self::Value>>;
+    }
+
+    #[cfg(feature = "database")]
+    impl<M: crate::models::PryModel> ArgModel for &&Arg<M> {
+        type Value = M;
+        fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str) -> BoxFuture<'static, laravel::Result<M>> {
+            let (value, function, param) = (args.get(index).cloned().unwrap_or(Json::Null), function.to_owned(), param.to_owned());
+            Box::pin(async move { crate::models::support::find(value, &function, &param).await })
+        }
+    }
+
+    #[cfg(feature = "database")]
+    impl<M: crate::models::PryModel> ArgOptionalModel for &Arg<Option<M>> {
+        type Value = Option<M>;
+        fn script_argument(
+            &self,
+            args: &[Json],
+            index: usize,
+            function: &str,
+            param: &str,
+        ) -> BoxFuture<'static, laravel::Result<Option<M>>> {
+            let (value, function, param) = (args.get(index).cloned().unwrap_or(Json::Null), function.to_owned(), param.to_owned());
+            Box::pin(async move {
+                if value.is_null() { Ok(None) } else { crate::models::support::find(value, &function, &param).await.map(Some) }
+            })
+        }
+    }
+
+    impl<T: DeserializeOwned + Send + 'static> ArgDeserialize for Arg<T> {
+        type Value = T;
+        fn script_argument(&self, args: &[Json], index: usize, function: &str, param: &str) -> BoxFuture<'static, laravel::Result<T>> {
+            let value = argument(args, index, function, param);
+            Box::pin(async move { value })
+        }
+    }
+
+    // A discovered method's result and error types aren't known to implement `Serialize` or
+    // convert into `laravel::Error`, and a method that doesn't mustn't break the app's build. So
+    // the generated code picks an implementation by autoref specialization: `(&Shown(&v)).show(..)`
+    // uses `Serialize` when the type has it, and the fallback otherwise.
+
+    /// A discovered method's result, on its way to JSON.
+    pub struct Shown<'a, T>(pub &'a T);
+
+    pub trait ShowSerialize {
+        /// # Errors
+        /// Fails when the value can't be shown as JSON.
+        fn show(&self, function: &str) -> laravel::Result<Json>;
+    }
+
+    impl<T: Serialize> ShowSerialize for Shown<'_, T> {
+        fn show(&self, _function: &str) -> laravel::Result<Json> {
+            result(self.0)
+        }
+    }
+
+    pub trait ShowFallback {
+        /// # Errors
+        /// Always: the value has no JSON form.
+        fn show(&self, function: &str) -> laravel::Result<Json>;
+    }
+
+    impl<T> ShowFallback for &Shown<'_, T> {
+        fn show(&self, function: &str) -> laravel::Result<Json> {
+            Err(laravel::Error::msg(format!(
+                "{function}() ran, but returns a `{}`, which doesn't implement `Serialize`, so prybox can't show it",
+                std::any::type_name::<T>()
+            )))
+        }
+    }
+
+    /// A discovered method's error, on its way to a `laravel::Error`.
+    pub struct Failure<E>(std::cell::Cell<Option<E>>);
+
+    impl<E> Failure<E> {
+        pub fn new(error: E) -> Self {
+            Self(std::cell::Cell::new(Some(error)))
+        }
+
+        fn take(&self) -> E {
+            self.0.take().expect("prybox converts an error once")
+        }
+    }
+
+    /// Errors that convert, as `?` would: called as `(&&Failure::new(e)).into_error()`.
+    pub trait FailInto {
+        fn into_error(&self) -> laravel::Error;
+    }
+
+    impl<E: Into<laravel::Error>> FailInto for &Failure<E> {
+        fn into_error(&self) -> laravel::Error {
+            self.take().into()
+        }
+    }
+
+    /// Errors that only display.
+    pub trait FailDisplay {
+        fn into_error(&self) -> laravel::Error;
+    }
+
+    impl<E: std::fmt::Display> FailDisplay for &&Failure<E> {
+        fn into_error(&self) -> laravel::Error {
+            laravel::Error::msg(self.take().to_string())
+        }
+    }
+
+    /// Any other error.
+    pub trait FailFallback {
+        fn into_error(&self) -> laravel::Error;
+    }
+
+    impl<E> FailFallback for Failure<E> {
+        fn into_error(&self) -> laravel::Error {
+            drop(self.take());
+            laravel::Error::msg(format!("failed with a `{}`", std::any::type_name::<E>()))
+        }
+    }
+}

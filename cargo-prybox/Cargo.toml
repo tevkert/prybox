@@ -1,0 +1,23 @@
+[package]
+name = "cargo-prybox"
+version = "0.1.0"
+description = "`cargo prybox install` adds the prybox console to a Laravel for Rust app; `cargo pry` opens it."
+edition = "2024"
+license = "MIT"
+rust-version = "1.99"
+repository = "https://github.com/prybox/prybox"
+readme = "../README.md"
+keywords = ["laravel", "repl", "tinker", "cargo-subcommand"]
+categories = ["command-line-utilities", "development-tools::cargo-plugins"]
+
+[[bin]]
+name = "cargo-prybox"
+path = "src/main.rs"
+
+# `cargo pry`: build if needed, then open the console without the cost of a fresh binary.
+[[bin]]
+name = "cargo-pry"
+path = "src/bin/cargo-pry.rs"
+
+[dependencies]
+serde_json = "1"
