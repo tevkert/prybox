@@ -1,0 +1,3 @@
+# Text files keep LF line endings on every platform, so templates embedded with include_str!
+# read the same on Windows.
+* text=auto eol=lf
