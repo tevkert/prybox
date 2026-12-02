@@ -1,9 +1,10 @@
 //! Procedural macros for prybox. Depend on `prybox`, which re-exports them.
 //!
-//! - `models!()` reads the module it's placed in (usually `src/models/mod.rs`) and every
-//!   submodule file, finds each `#[model]` struct, and generates typed glue that lets scripts
-//!   create, update, delete, and load relations through the real model.
-//! - `#[expose]` registers a function so scripts can call it by name.
+//! - `discover!()`, placed once in `src/lib.rs`, reads the crate's source and generates what lets
+//!   scripts reach the app: glue for each `#[model]` (writes through the model, relations, scopes,
+//!   factories, methods), and registrations for jobs, container services, events, notifications,
+//!   and configuration sections.
+//! - `#[expose]` registers a function, or an `impl` block's methods, so scripts can call them.
 //!
 //! Both only register static data. Nothing runs unless a prybox session starts.
 
@@ -17,7 +18,7 @@ use syn::spanned::Spanned as _;
 use syn::{Attribute, Fields, FnArg, GenericArgument, Ident, Item, ItemFn, LitStr, Pat, PathArguments, ReturnType, Type};
 
 // =================================================================================================
-// models!()
+// Models: the glue `discover!()` generates for each `#[model]`
 // =================================================================================================
 
 /// The attributes that make a `#[model]` field a relation, as `laravel-rust-model-macros` reads
@@ -36,40 +37,16 @@ const RELATION_ATTRIBUTES: &[&str] = &[
     "has_many_through",
 ];
 
-/// Make every `#[model]` struct in this module and its submodules available to prybox scripts.
-///
-/// Place it once, in the module that declares the models (usually `src/models/mod.rs`):
-///
-/// ```ignore
-/// prybox::models!();
-/// ```
-///
-/// It reads the module's source and its submodules' files at compile time, so new models are
-/// picked up on the next build. Pass a path, relative to the crate's `Cargo.toml`, to read another
-/// module: `prybox::models!("src/domain/mod.rs")`.
-#[proc_macro]
-pub fn models(input: TokenStream) -> TokenStream {
-    match expand_models(input.into()) {
-        Ok(tokens) => tokens.into(),
-        Err(error) => error.to_compile_error().into(),
-    }
-}
-
-/// What reading the model files found.
+/// What the crate holds for models: the models themselves, and what scripts reach through them.
 #[derive(Default)]
 struct Scan {
     models: Vec<Model>,
-    files: Vec<PathBuf>,
     /// `#[factory(User)] struct UserFactory`, as `("User", "UserFactory")`.
     factories: Vec<(String, String)>,
     /// The state methods (`pub fn name(self) -> Self`) of each type with an inherent `impl`.
     states: Vec<(String, String)>,
     /// Scopes on each type: `(type, scope, is a builder scope)`.
     scopes: Vec<(String, String, bool)>,
-    /// `#[job] impl X` blocks: the job type's module, name, and `cfg`s.
-    jobs: Vec<(Vec<Ident>, Ident, Vec<Attribute>)>,
-    /// Every struct the macro can name: its module and name.
-    visible_structs: Vec<(Vec<Ident>, Ident)>,
     /// Functions in each type's inherent `impl` blocks: the type, the function, and how deep the
     /// block's module is below the macro's.
     methods: Vec<(String, syn::ImplItemFn, usize)>,
@@ -77,6 +54,7 @@ struct Scan {
     deserializable: Vec<String>,
 }
 
+#[derive(Clone)]
 struct Model {
     /// `self::book::Book`.
     path: TokenStream2,
@@ -86,6 +64,7 @@ struct Model {
     relations: Vec<(Ident, String, Vec<Attribute>)>,
 }
 
+#[derive(Clone)]
 struct Column {
     ident: Ident,
     name: String,
@@ -97,33 +76,20 @@ struct Column {
     cfgs: Vec<Attribute>,
 }
 
+#[derive(Clone)]
 struct Secret {
     kind: String,
     optional: bool,
 }
 
-fn expand_models(input: TokenStream2) -> syn::Result<TokenStream2> {
-    let file = if input.is_empty() {
-        invoking_file(&["src/models/mod.rs", "src/models.rs"], "models")?
-    } else {
-        let relative: LitStr = syn::parse2(input)?;
-        manifest_dir().join(relative.value())
-    };
-
-    let mut scan = Scan::default();
-    let directory = module_directory(&file);
-    collect_file(&file, &directory, &[], &[], &mut scan)?;
+/// The glue that lets scripts drive each model in `scan`: its `PryModel` implementation and its
+/// registration. `discover!()` builds the scan.
+fn generate_models(scan: &Scan) -> TokenStream2 {
     let model_names: Vec<String> = scan.models.iter().map(|model| model.name.clone()).collect();
     let mut errors: Option<syn::Error> = None;
 
     let p = quote!(::prybox::__private);
     let mut output = TokenStream2::new();
-
-    // Rebuild when a model file changes, even one that isn't otherwise tracked...
-    for file in &scan.files {
-        let path = file.to_string_lossy().into_owned();
-        output.extend(quote!(const _: &[u8] = ::core::include_bytes!(#path);));
-    }
 
     for model in &scan.models {
         let Model { path, name, cfgs, columns, relations } = model;
@@ -368,7 +334,7 @@ fn expand_models(input: TokenStream2) -> syn::Result<TokenStream2> {
     if let Some(errors) = errors {
         output.extend(errors.to_compile_error());
     }
-    Ok(output)
+    output
 }
 
 /// A model's callable methods: their registrations and `__pry_call`'s match arms.
@@ -588,122 +554,8 @@ fn module_directory(file: &Path) -> PathBuf {
     }
 }
 
-/// Read `file`, whose module sits at `module` below the macro's, and collect its models.
-fn collect_file(
-    file: &Path,
-    directory: &Path,
-    module: &[Ident],
-    cfgs: &[Attribute],
-    scan: &mut Scan,
-) -> syn::Result<()> {
-    let source = std::fs::read_to_string(file)
-        .map_err(|error| syn::Error::new(Span::call_site(), format!("prybox::models!: can't read {}: {error}", file.display())))?;
-    let parsed = syn::parse_file(&source).map_err(|error| {
-        syn::Error::new(Span::call_site(), format!("prybox::models!: can't parse {}: {error}", file.display()))
-    })?;
-    scan.files.push(file.to_path_buf());
-    collect_items(&parsed.items, directory, module, cfgs, scan)
-}
 
-fn collect_items(
-    items: &[Item],
-    directory: &Path,
-    module: &[Ident],
-    cfgs: &[Attribute],
-    scan: &mut Scan,
-) -> syn::Result<()> {
-    for item in items {
-        match item {
-            Item::Struct(item) if module.is_empty() || !matches!(item.vis, syn::Visibility::Inherited) => {
-                scan.visible_structs.push((module.to_vec(), item.ident.clone()));
-                collect_struct(item, module, cfgs, scan);
-            }
-            Item::Struct(item) => collect_struct(item, module, cfgs, scan),
-            Item::Enum(item) if derives_deserialize(&item.attrs) => scan.deserializable.push(item.ident.unraw().to_string()),
-            Item::Impl(item) if item.trait_.is_none() && item.attrs.iter().any(|attr| last_segment_is(attr, "job")) => {
-                if let Type::Path(path) = &*item.self_ty {
-                    if let Some(ident) = path.path.get_ident() {
-                        let mut job_cfgs = cfgs.to_vec();
-                        job_cfgs.extend(cfg_attributes(&item.attrs));
-                        scan.jobs.push((module.to_vec(), ident.clone(), job_cfgs));
-                    }
-                }
-            }
-            Item::Impl(item) if item.trait_.is_none() && item.generics.params.is_empty() => {
-                if let Type::Path(path) = &*item.self_ty {
-                    if let Some(owner) = path.path.segments.last().map(|segment| segment.ident.unraw().to_string()) {
-                        for method in &item.items {
-                            if let syn::ImplItem::Fn(method) = method {
-                                if is_state_method(method, &owner) {
-                                    scan.states.push((owner.clone(), method.sig.ident.unraw().to_string()));
-                                }
-                                if let Some(builder) = scope_kind(method) {
-                                    scan.scopes.push((owner.clone(), method.sig.ident.unraw().to_string(), builder));
-                                } else if !is_state_method(method, &owner) && cfg_attributes(&method.attrs).is_empty() {
-                                    scan.methods.push((owner.clone(), method.clone(), module.len()));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Item::Mod(item) => {
-                if is_test_only(&item.attrs) {
-                    continue;
-                }
-                // Past the first level, a private module isn't visible to the macro's module...
-                if !module.is_empty() && matches!(item.vis, syn::Visibility::Inherited) {
-                    continue;
-                }
-                let mut path = module.to_vec();
-                path.push(item.ident.clone());
-                let mut child_cfgs = cfgs.to_vec();
-                child_cfgs.extend(cfg_attributes(&item.attrs));
-                let child_directory = directory.join(item.ident.unraw().to_string());
 
-                if let Some((_, content)) = &item.content {
-                    collect_items(content, &child_directory, &path, &child_cfgs, scan)?;
-                } else if let Some(file) = module_file(&item.attrs, directory, &item.ident) {
-                    let child_directory = if file.file_name().is_some_and(|name| name == "mod.rs") {
-                        file.parent().unwrap_or(directory).to_path_buf()
-                    } else {
-                        child_directory
-                    };
-                    collect_file(&file, &child_directory, &path, &child_cfgs, scan)?;
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-/// Record a struct that's a model or a factory.
-fn collect_struct(item: &syn::ItemStruct, module: &[Ident], cfgs: &[Attribute], scan: &mut Scan) {
-    if derives_deserialize(&item.attrs) {
-        scan.deserializable.push(item.ident.unraw().to_string());
-    }
-    // A private struct in a submodule isn't visible to the macro's module...
-    let visible = module.is_empty() || !matches!(item.vis, syn::Visibility::Inherited);
-
-    if visible && item.attrs.iter().any(|attr| last_segment_is(attr, "model")) {
-        let mut model_cfgs = cfgs.to_vec();
-        model_cfgs.extend(cfg_attributes(&item.attrs));
-        if let Some(model) = parse_model(item, module, model_cfgs) {
-            scan.models.push(model);
-        }
-    }
-
-    if let Some(attr) = item.attrs.iter().find(|attr| last_segment_is(attr, "factory")) {
-        let model = attr
-            .parse_args::<syn::Path>()
-            .ok()
-            .and_then(|path| path.segments.last().map(|segment| segment.ident.unraw().to_string()));
-        if let Some(model) = model {
-            scan.factories.push((model, item.ident.unraw().to_string()));
-        }
-    }
-}
 
 /// Whether a method is a factory state a script may chain: visible outside its module, taking
 /// only `self` by value, not generic, and returning `Self`.
@@ -835,62 +687,6 @@ impl MetaString for syn::Meta {
     }
 }
 
-// =================================================================================================
-// jobs!()
-// =================================================================================================
-
-/// Let prybox scripts dispatch every `#[job]` in this module and its submodules by name.
-///
-/// Place it once, in the module that declares the jobs (usually `src/jobs/mod.rs`):
-///
-/// ```ignore
-/// prybox::jobs!();
-/// ```
-#[proc_macro]
-pub fn jobs(input: TokenStream) -> TokenStream {
-    match expand_jobs(input.into()) {
-        Ok(tokens) => tokens.into(),
-        Err(error) => error.to_compile_error().into(),
-    }
-}
-
-fn expand_jobs(input: TokenStream2) -> syn::Result<TokenStream2> {
-    let file = if input.is_empty() {
-        invoking_file(&["src/jobs/mod.rs", "src/jobs.rs"], "jobs")?
-    } else {
-        let relative: LitStr = syn::parse2(input)?;
-        manifest_dir().join(relative.value())
-    };
-
-    let mut scan = Scan::default();
-    collect_file(&file, &module_directory(&file), &[], &[], &mut scan)?;
-
-    let p = quote!(::prybox::__private);
-    let mut output = TokenStream2::new();
-    for file in &scan.files {
-        let path = file.to_string_lossy().into_owned();
-        output.extend(quote!(const _: &[u8] = ::core::include_bytes!(#path);));
-    }
-    for (module, ident, cfgs) in &scan.jobs {
-        // A job type the macro's module can't name is skipped rather than failing the build...
-        if !scan.visible_structs.iter().any(|(m, name)| m == module && name == ident) {
-            continue;
-        }
-        let path = if module.is_empty() { quote!(self::#ident) } else { quote!(self::#(#module)::*::#ident) };
-        let short_name = ident.unraw().to_string();
-        output.extend(quote! {
-            #(#cfgs)*
-            #p::inventory::submit! {
-                #p::JobRegistration {
-                    name: <#path as ::laravel::queue::Job>::NAME,
-                    short_name: #short_name,
-                    dispatch: #p::restored::<#path>,
-                }
-            }
-        });
-    }
-    Ok(output)
-}
 
 // =================================================================================================
 // discover!()
@@ -930,6 +726,12 @@ struct ServiceScan {
     notifications: Vec<(String, String)>,
     /// The app's own configuration sections: structs that derive `Section`.
     config_sections: Vec<String>,
+    /// `#[model]` structs: where each is, and what it holds.
+    model_structs: Vec<(Vec<Ident>, Ident, Model)>,
+    /// `#[factory(User)] struct UserFactory`, as `("User", "UserFactory")`.
+    factories: Vec<(String, String)>,
+    /// `#[job] impl X` blocks: the job type's module, name, and `cfg`s.
+    jobs: Vec<(Vec<Ident>, Ident, Vec<Attribute>)>,
 }
 
 struct StructInfo {
@@ -1005,10 +807,67 @@ fn expand_services(input: TokenStream2) -> syn::Result<TokenStream2> {
         }
     }
     output.extend(discovered_events(&scan));
+    output.extend(discovered_models(&scan));
+    output.extend(discovered_jobs(&scan));
     if let Some(errors) = errors {
         output.extend(errors.to_compile_error());
     }
     Ok(output)
+}
+
+/// The glue for each `#[model]` the macro's module can name, with its factory's states, its
+/// scopes, and its methods. Only with prybox's `database` feature, which models need.
+fn discovered_models(scan: &ServiceScan) -> TokenStream2 {
+    let mut models = Scan { deserializable: scan.deserializable.clone(), factories: scan.factories.clone(), ..Scan::default() };
+    for (module, ident, model) in &scan.model_structs {
+        let Some((path, _)) = path_of(scan, module, ident) else { continue };
+        models.models.push(Model { path, ..model.clone() });
+    }
+    if models.models.is_empty() {
+        return TokenStream2::new();
+    }
+    for block in &scan.impls {
+        for method in &block.methods {
+            let name = method.sig.ident.unraw().to_string();
+            // A state, scope, or method the macro's module can't call is left out...
+            let callable = reaches(&method.vis, block.depth);
+            if is_state_method(method, &block.owner) {
+                if callable {
+                    models.states.push((block.owner.clone(), name));
+                }
+            } else if let Some(builder) = scope_kind(method) {
+                if callable {
+                    models.scopes.push((block.owner.clone(), name, builder));
+                }
+            } else if cfg_attributes(&method.attrs).is_empty() {
+                models.methods.push((block.owner.clone(), method.clone(), block.depth));
+            }
+        }
+    }
+    let generated = generate_models(&models);
+    quote! { ::prybox::__prybox_database! { #generated } }
+}
+
+/// The registration of each `#[job]` the macro's module can name.
+fn discovered_jobs(scan: &ServiceScan) -> TokenStream2 {
+    let p = quote!(::prybox::__private);
+    let mut output = TokenStream2::new();
+    for (module, ident, cfgs) in &scan.jobs {
+        // A job type the macro's module can't name is skipped rather than failing the build...
+        let Some((path, _)) = path_of(scan, module, ident) else { continue };
+        let short_name = ident.unraw().to_string();
+        output.extend(quote! {
+            #(#cfgs)*
+            #p::inventory::submit! {
+                #p::JobRegistration {
+                    name: <#path as ::laravel::queue::Job>::NAME,
+                    short_name: #short_name,
+                    dispatch: #p::restored::<#path>,
+                }
+            }
+        });
+    }
+    output
 }
 
 /// The registrations of the crate's events and notifications that the macro's module can name.
@@ -1157,6 +1016,13 @@ fn service_path(scan: &ServiceScan, service: &str) -> Option<(TokenStream2, Vec<
     if found.next().is_some() {
         return None; // two types of that name: the macro can't tell which the container builds.
     }
+    path_of(scan, &info.module, &info.ident)
+}
+
+/// How the macro's module names the struct `ident` defined in `module`: where it's defined, or
+/// through a `pub use`. `None` when it can't, as for a struct in a private module.
+fn path_of(scan: &ServiceScan, module: &[Ident], ident: &Ident) -> Option<(TokenStream2, Vec<Attribute>)> {
+    let info = scan.structs.iter().find(|info| info.module == module && info.ident == *ident)?;
     let path = |module: &[Ident], ident: &Ident| {
         if module.is_empty() { quote!(self::#ident) } else { quote!(self::#(#module)::*::#ident) }
     };
@@ -1454,8 +1320,19 @@ fn collect_service_items(
                 if is_service(&item.attrs) {
                     scan.services.push(item.ident.unraw().to_string());
                 }
+                let mut struct_cfgs = cfgs.to_vec();
+                struct_cfgs.extend(cfg_attributes(&item.attrs));
                 if item.attrs.iter().any(|attr| last_segment_is(attr, "model")) {
                     scan.models.push(item.ident.unraw().to_string());
+                    if let Some(model) = parse_model(item, module, struct_cfgs.clone()) {
+                        scan.model_structs.push((module.to_vec(), item.ident.clone(), model));
+                    }
+                }
+                if let Some(attr) = item.attrs.iter().find(|attr| last_segment_is(attr, "factory")) {
+                    let model = attr.parse_args::<syn::Path>().ok().and_then(|path| path.segments.last().map(|s| s.ident.unraw().to_string()));
+                    if let Some(model) = model {
+                        scan.factories.push((model, item.ident.unraw().to_string()));
+                    }
                 }
                 if derives(&item.attrs, "Event") {
                     scan.events.push(item.ident.unraw().to_string());
@@ -1463,8 +1340,6 @@ fn collect_service_items(
                 if derives(&item.attrs, "Section") {
                     scan.config_sections.push(item.ident.unraw().to_string());
                 }
-                let mut struct_cfgs = cfgs.to_vec();
-                struct_cfgs.extend(cfg_attributes(&item.attrs));
                 scan.structs.push(StructInfo {
                     module: module.to_vec(),
                     ident: item.ident.clone(),
@@ -1519,6 +1394,11 @@ fn collect_service_items(
                     if let Some(segment) = path.path.segments.last() {
                         let mut impl_cfgs = cfgs.to_vec();
                         impl_cfgs.extend(cfg_attributes(&item.attrs));
+                        if item.attrs.iter().any(|attr| last_segment_is(attr, "job")) {
+                            if let Some(ident) = path.path.get_ident() {
+                                scan.jobs.push((module.to_vec(), ident.clone(), impl_cfgs.clone()));
+                            }
+                        }
                         scan.impls.push(ImplInfo {
                             owner: segment.ident.unraw().to_string(),
                             depth,

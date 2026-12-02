@@ -8,7 +8,7 @@ use std::process::{Command, ExitCode};
 
 use cargo_prybox::project::{cargo, collect_rust_files, locate_manifest, package_of};
 use cargo_prybox::{
-    SourceEdit, add_agents_note, add_jobs_macro, add_models_macro, add_provider, add_discover_macro, agent_skill, feature_drift, mentions_prybox,
+    SourceEdit, add_agents_note, add_provider, add_discover_macro, agent_skill, feature_drift, mentions_prybox,
     mirrored_features, provider_expression,
 };
 use serde_json::Value as Json;
@@ -249,79 +249,21 @@ fn install(options: Options) -> Result<(), String> {
         }
     }
 
-    // 3. The models...
-    let has_database = features.iter().any(|feature| feature.starts_with("database-"));
-    match models_module(&root) {
-        Some(models_file) if has_database => {
-            let relative = models_file.strip_prefix(&root).unwrap_or(&models_file).display().to_string();
-            let source = std::fs::read_to_string(&models_file).map_err(|error| format!("can't read {relative}: {error}"))?;
-            match add_models_macro(&source) {
-                SourceEdit::AlreadyInstalled => println!("  ✓ {relative} already makes its models available to prybox"),
-                SourceEdit::NotFound => {}
-                SourceEdit::Edited { source: edited, change } => {
-                    if !options.dry_run {
-                        std::fs::write(&models_file, &edited).map_err(|error| format!("can't write {relative}: {error}"))?;
-                    }
-                    println!("  ✓ {relative}: {}{change}", if options.dry_run { "would have " } else { "" });
-                    print_added_lines(&source, &edited);
-                }
-            }
-        }
-        Some(_) => println!("  - the app has models but no database feature, so they're left alone"),
-        None => {}
-    }
-
-    // 4. The jobs...
-    let mut sources = Vec::new();
-    collect_rust_files(&root.join("src"), &mut sources);
-    let declares_jobs = |file: &PathBuf| std::fs::read_to_string(file).is_ok_and(|source| source.contains("#[job"));
-    let jobs_module = [root.join("src/jobs/mod.rs"), root.join("src/jobs.rs")].into_iter().find(|path| path.exists());
-    if let Some(jobs_file) = &jobs_module {
-        let mut files = vec![jobs_file.clone()];
-        collect_rust_files(&root.join("src/jobs"), &mut files);
-        if files.iter().any(declares_jobs) {
-            let relative = jobs_file.strip_prefix(&root).unwrap_or(jobs_file).display().to_string();
-            let source = std::fs::read_to_string(jobs_file).map_err(|error| format!("can't read {relative}: {error}"))?;
-            match add_jobs_macro(&source) {
-                SourceEdit::Edited { source: edited, change } => {
-                    if !options.dry_run {
-                        std::fs::write(jobs_file, &edited).map_err(|error| format!("can't write {relative}: {error}"))?;
-                    }
-                    println!("  ✓ {relative}: {}{change}", if options.dry_run { "would have " } else { "" });
-                    print_added_lines(&source, &edited);
-                }
-                _ => println!("  ✓ {relative} already lets scripts dispatch its jobs"),
-            }
-        }
-    }
-    // Jobs may live in any module; point out the ones `src/jobs` doesn't cover...
-    let outside: Vec<String> = sources
-        .iter()
-        .filter(|file| !file.starts_with(root.join("src/jobs")) && Some(*file) != jobs_module.as_ref())
-        .filter(|file| declares_jobs(file))
-        .filter(|file| std::fs::read_to_string(file).is_ok_and(|source| !source.contains("jobs!(")))
-        .map(|file| file.strip_prefix(&root).unwrap_or(file).display().to_string())
-        .collect();
-    if !outside.is_empty() {
-        println!(
-            "  - jobs in {} aren't covered: add `prybox::jobs!();` to the module that declares them",
-            outside.join(", ")
-        );
-    }
-
-    // 5. Services, events, and notifications: `src/lib.rs` is where Laravel discovers them too...
-    let lib_file = root.join("src/lib.rs");
-    if lib_file.exists() {
-        let source = std::fs::read_to_string(&lib_file).map_err(|error| format!("can't read src/lib.rs: {error}"))?;
+    // 3. The app's models, jobs, services, events, and notifications: one macro at the crate
+    // root, where Laravel discovers the app's own registrations too...
+    let crate_root = [root.join("src/lib.rs"), root.join("src/main.rs")].into_iter().find(|path| path.exists());
+    if let Some(crate_root) = &crate_root {
+        let relative = crate_root.strip_prefix(&root).unwrap_or(crate_root).display().to_string();
+        let source = std::fs::read_to_string(crate_root).map_err(|error| format!("can't read {relative}: {error}"))?;
         match add_discover_macro(&source) {
             SourceEdit::Edited { source: edited, change } => {
                 if !options.dry_run {
-                    std::fs::write(&lib_file, &edited).map_err(|error| format!("can't write src/lib.rs: {error}"))?;
+                    std::fs::write(crate_root, &edited).map_err(|error| format!("can't write {relative}: {error}"))?;
                 }
-                println!("  ✓ src/lib.rs: {}{change}", if options.dry_run { "would have " } else { "" });
+                println!("  ✓ {relative}: {}{change}", if options.dry_run { "would have " } else { "" });
                 print_added_lines(&source, &edited);
             }
-            _ => println!("  ✓ src/lib.rs already lets scripts call its services and send its events"),
+            _ => println!("  ✓ {relative} already lets scripts use the app's models, jobs, and services"),
         }
     }
 
@@ -338,7 +280,7 @@ fn install(options: Options) -> Result<(), String> {
         .unwrap_or(&name)
         .to_owned();
 
-    // 6. The agent skill...
+    // 4. The agent skill...
     let skill_file = root.join(".agents/skills/prybox/SKILL.md");
     let fresh = agent_skill(&binary, command);
     let existing = std::fs::read_to_string(&skill_file).ok();
@@ -377,18 +319,6 @@ fn install(options: Options) -> Result<(), String> {
         "\nDone. Open the console with:\n\n    cargo pry                     while developing: builds if the code changed, then opens the console\n    ./{binary} {command}          in production: it's built into the binary you deploy\n\nScripts and agents: ./{binary} {command} -e 'await db.tables()' --json --read-only\n(`cargo pry` comes with this helper: `cargo install cargo-prybox` installs both.)"
     );
     Ok(())
-}
-
-/// The module that declares the app's `#[model]` structs: `src/models/mod.rs` or `src/models.rs`,
-/// when it or a file under `src/models/` has a model.
-fn models_module(root: &Path) -> Option<PathBuf> {
-    let module = [root.join("src/models/mod.rs"), root.join("src/models.rs")].into_iter().find(|path| path.exists())?;
-    let mut files = vec![module.clone()];
-    collect_rust_files(&root.join("src/models"), &mut files);
-    files
-        .iter()
-        .any(|file| std::fs::read_to_string(file).is_ok_and(|source| source.contains("#[model")))
-        .then_some(module)
 }
 
 /// The file that calls `Application::configure()`: `src/app.rs` in a standard app, or any other

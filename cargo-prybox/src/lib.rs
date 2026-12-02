@@ -39,32 +39,15 @@ pub fn provider_expression(command_name: Option<&str>) -> String {
     }
 }
 
-/// Add `prybox::models!();` to the module that declares the app's models, so scripts can use
-/// them through the real model code.
-#[must_use]
-pub fn add_models_macro(source: &str) -> SourceEdit {
-    add_macro(
-        source,
-        "models",
-        "Lets prybox scripts use these models through their own code: hooks, events, and password hashing.",
-    )
-}
-
-/// Add `prybox::jobs!();` to the module that declares the app's jobs, so scripts can dispatch
-/// them by name.
-#[must_use]
-pub fn add_jobs_macro(source: &str) -> SourceEdit {
-    add_macro(source, "jobs", "Lets prybox scripts dispatch these jobs by name, as in `queue.dispatch(\"MyJob\", { .. })`.")
-}
-
-/// Add `prybox::discover!();` to the app's `src/lib.rs`, so scripts can call its container
-/// services and send its events and notifications.
+/// Add `prybox::discover!();` to the crate root (`src/lib.rs`, or `src/main.rs` for an app
+/// without a library), so scripts can use the app's models, jobs, services, events, and
+/// notifications.
 #[must_use]
 pub fn add_discover_macro(source: &str) -> SourceEdit {
     add_macro(
         source,
         "discover",
-        "Lets prybox scripts call the app's services and send its events and notifications, as in `Billing.refund(42)`.",
+        "Lets prybox scripts use the app: its models, jobs, services, events, and notifications.",
     )
 }
 
@@ -434,18 +417,11 @@ mod tests {
     }
 
     #[test]
-    fn adds_the_jobs_macro_once() {
-        let SourceEdit::Edited { source, .. } = add_jobs_macro("mod reindex;\n") else { panic!("expected an edit") };
-        assert!(source.trim_end().ends_with("prybox::jobs!();"));
-        assert_eq!(add_jobs_macro(&source), SourceEdit::AlreadyInstalled);
-    }
-
-    #[test]
-    fn adds_the_models_macro_once() {
-        let source = "mod book;\npub use book::Book;\n";
-        let SourceEdit::Edited { source: edited, .. } = add_models_macro(source) else { panic!("expected an edit") };
-        assert!(edited.starts_with(source.trim_end()) && edited.trim_end().ends_with("prybox::models!();"));
-        assert_eq!(add_models_macro(&edited), SourceEdit::AlreadyInstalled);
+    fn adds_the_discover_macro_once() {
+        let source = "mod app;\npub mod models;\n";
+        let SourceEdit::Edited { source: edited, .. } = add_discover_macro(source) else { panic!("expected an edit") };
+        assert!(edited.starts_with(source.trim_end()) && edited.trim_end().ends_with("prybox::discover!();"));
+        assert_eq!(add_discover_macro(&edited), SourceEdit::AlreadyInstalled);
     }
 
     #[test]

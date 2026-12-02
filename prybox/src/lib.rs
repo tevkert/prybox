@@ -73,11 +73,16 @@ pub use session::{Evaluation, LogSink, Session, SessionOptions};
 /// of the same name wins.
 pub use prybox_macros::expose;
 
-/// Make the app's container services, events, and notifications available to scripts. Place it
-/// once in `src/lib.rs`: `prybox::discover!();`. `cargo prybox install` adds it for you.
+/// Make the app available to scripts: its models, jobs, container services, events,
+/// notifications, and configuration sections. Place it once in `src/lib.rs`:
+/// `prybox::discover!();`. `cargo prybox install` adds it for you.
 ///
 /// At compile time it reads the crate's source and finds:
 ///
+/// - Each `#[model]` the crate root can name, as a global such as `User` whose writes go through
+///   the model: hooks, events, and password hashing. Its relations, scopes, factory and states,
+///   and methods come along.
+/// - Each `#[job]`, which scripts dispatch by name with `queue.dispatch("ReindexBook", { .. })`.
 /// - Each `#[singleton]` and `#[bind]` service (structs, and factory functions by the type they
 ///   return). Every `pub fn` taking `&self` in the service's own `impl` blocks becomes a method,
 ///   as in `Billing.refund(42)`, that resolves the service from the container and calls it.
@@ -95,16 +100,22 @@ pub use prybox_macros::expose;
 /// derives it (model fields take keys), or else through `serde`.
 pub use prybox_macros::discover;
 
-/// Let scripts dispatch every `#[job]` in this module (and its submodules) by name, as in
-/// `queue.dispatch("ReindexBook", { book: 5 })`. Place it once in `src/jobs/mod.rs`:
-/// `prybox::jobs!();`. `cargo prybox install` adds it for you.
-pub use prybox_macros::jobs;
-
-/// Make every `#[model]` struct in this module (and its submodules) available to scripts as a
-/// global, such as `User`, whose writes go through the model. Place it once in
-/// `src/models/mod.rs`: `prybox::models!();`. `cargo prybox install` adds it for you.
+/// Expands to its input when prybox has its `database` feature, and to nothing otherwise, so the
+/// model glue `discover!()` generates compiles in either build. Not a public API.
 #[cfg(feature = "database")]
-pub use prybox_macros::models;
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __prybox_database {
+    ($($tokens:tt)*) => { $($tokens)* };
+}
+
+/// Expands to its input when prybox has its `database` feature, and to nothing otherwise.
+#[cfg(not(feature = "database"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __prybox_database {
+    ($($tokens:tt)*) => {};
+}
 
 #[doc(hidden)]
 pub mod __private {
