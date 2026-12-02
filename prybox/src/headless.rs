@@ -21,7 +21,7 @@ use serde_json::{Value as Json, json};
 use crate::engine::{EvalError, LogLevel};
 use crate::guard::Mode;
 use crate::output::{self, RenderStyle};
-use crate::session::{Session, SessionOptions};
+use crate::session::{Evaluation, Session, SessionOptions};
 
 /// The script ran and returned.
 pub const EXIT_OK: u8 = 0;
@@ -124,46 +124,13 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
     let logs = std::mem::take(&mut *logs.lock().unwrap_or_else(PoisonError::into_inner));
 
     if options.json {
-        let logs: Vec<Json> = logs.iter().map(|(level, message)| log_json(*level, message)).collect();
-        let duration_ms = u64::try_from(evaluation.duration.as_millis()).unwrap_or(u64::MAX);
+        let report = report(&evaluation, &logs, options.max_rows);
         return Ok(match &evaluation.result {
-            Ok(output) => {
-                let mut result = output.to_json();
-                let mut cut = Vec::new();
-                if options.max_rows > 0 {
-                    truncate(&mut result, options.max_rows, "result", &mut cut);
-                }
-                let mut report = json!({
-                    "ok": true,
-                    "result": result,
-                    "logs": logs,
-                    "mode": evaluation.mode,
-                    "durationMs": duration_ms,
-                });
-                if !cut.is_empty() {
-                    report["truncated"] = json!(cut);
-                    report["hint"] = json!(format!(
-                        "lists were cut to {} items; narrow the query (where, limit, pluck, count), page with chunkById, or pass --max-rows",
-                        options.max_rows
-                    ));
-                }
-                if evaluation.abandoned_transactions > 0 {
-                    report["warnings"] = json!([format!(
-                        "rolled back {} transaction(s) the script left open",
-                        evaluation.abandoned_transactions
-                    )]);
-                }
+            Ok(_) => {
                 console.line(report.to_string());
                 EXIT_OK
             }
             Err(error) => {
-                let report = json!({
-                    "ok": false,
-                    "error": { "name": error.name(), "message": error.message(), "stack": error.stack() },
-                    "logs": logs,
-                    "mode": evaluation.mode,
-                    "durationMs": duration_ms,
-                });
                 console.error(report.to_string());
                 exit_code(error)
             }
@@ -204,6 +171,42 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
             Ok(exit_code(error))
         }
     }
+}
+
+/// An evaluation as one JSON object, the shape `--json` and `--serve` print:
+/// `{"ok": true, "result": .., "logs": [..], "mode": .., "durationMs": ..}`, or with `"ok": false`
+/// an `"error"` instead of the result. Lists in the result show at most `max_rows` items (0 for all).
+pub(crate) fn report(evaluation: &Evaluation, logs: &[(LogLevel, String)], max_rows: usize) -> Json {
+    let logs: Vec<Json> = logs.iter().map(|(level, message)| log_json(*level, message)).collect();
+    let duration_ms = u64::try_from(evaluation.duration.as_millis()).unwrap_or(u64::MAX);
+    let mut report = match &evaluation.result {
+        Ok(output) => {
+            let mut result = output.to_json();
+            let mut cut = Vec::new();
+            if max_rows > 0 {
+                truncate(&mut result, max_rows, "result", &mut cut);
+            }
+            let mut report = json!({ "ok": true, "result": result });
+            if !cut.is_empty() {
+                report["truncated"] = json!(cut);
+                report["hint"] = json!(format!(
+                    "lists were cut to {max_rows} items; narrow the query (where, limit, pluck, count), page with chunkById, or pass --max-rows"
+                ));
+            }
+            report
+        }
+        Err(error) => json!({
+            "ok": false,
+            "error": { "name": error.name(), "message": error.message(), "stack": error.stack() },
+        }),
+    };
+    report["logs"] = json!(logs);
+    report["mode"] = json!(evaluation.mode);
+    report["durationMs"] = json!(duration_ms);
+    if evaluation.abandoned_transactions > 0 {
+        report["warnings"] = json!([format!("rolled back {} transaction(s) the script left open", evaluation.abandoned_transactions)]);
+    }
+    report
 }
 
 fn log_json(level: LogLevel, message: &str) -> Json {

@@ -24,6 +24,8 @@ cargo pry -e '<code>' --json --read-only --timeout 30
   Narrow the query (`where`, `limit`, `pluck`, `count`) rather than raising `--max-rows`.
 - Integers past 2^53, such as large IDs, come as strings of digits; pass them back as they are.
 - In production, prybox starts read-only; only the user can decide to add `--write`.
+- For many scripts in a row, `--serve` keeps one session open: one JSON request per line on stdin
+  (`{"id": 1, "code": "..."}`), one response per line on stdout. Variables carry over.
 - Quote the code with single quotes in the shell and use double quotes inside it.
 - `cargo pry` builds the app if its code changed. Without it, use `cargo run -q -- {{COMMAND}} -e ...`.
 - In production the console is part of the deployed binary: `./{{BINARY}} {{COMMAND}} -e '...' --json --read-only`.

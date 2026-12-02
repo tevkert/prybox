@@ -1800,3 +1800,94 @@ async fn sessions_read_table_details_as_scripts_use_them(app: Application) {
     session.load_schema().await;
     assert!(session.schema().tables.iter().all(|table| table.loaded));
 }
+
+// -------------------------------------------------------------------------------------------------
+// --serve: one session, many scripts, as JSON lines
+// -------------------------------------------------------------------------------------------------
+
+/// Run the demo's binary with `args`, feeding `input` on stdin, against its own migrated
+/// database file. Returns stdout's lines as JSON, and the exit code.
+fn run_binary(name: &str, args: &[&str], input: &str, envs: &[(&str, &str)]) -> (Vec<Json>, i32) {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let file = std::env::temp_dir().join(format!("prybox-bin-{name}-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let url = format!("sqlite://{}?mode=rwc", file.display());
+    let binary = env!("CARGO_BIN_EXE_demo-app");
+    let command = |args: &[&str]| {
+        let mut command = Command::new(binary);
+        command
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("DATABASE_URL", &url)
+            .env("APP_ENV", "local")
+            .env("REPORTING_DATABASE_URL", "sqlite::memory:")
+            .envs(envs.iter().copied());
+        command
+    };
+    let migrated = command(&["migrate", "--force"]).output().unwrap();
+    assert!(migrated.status.success(), "{}", String::from_utf8_lossy(&migrated.stderr));
+
+    let mut child = command(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let lines = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("not JSON ({error}): {line}")))
+        .collect();
+    (lines, output.status.code().unwrap_or(-1))
+}
+
+#[test]
+fn serve_runs_scripts_in_one_session() {
+    let input = [
+        r#"{"id": 1, "code": "await User.create({ name: \"Ann\", email: \"ann@example.com\", password: \"x\" }); const n = await User.count(); n"}"#,
+        r#"{"id": "two", "code": "n + 1"}"#,
+        r#"{"id": 3, "code": "await Users.where(\"name\", \"Ann\").update({ name: \"Bob\" })", "mode": "read-only"}"#,
+        r#"{"id": 4, "code": "await User.count()", "mode": "normal"}"#,
+        "not json",
+        r#"{"id": 5, "op": "reset"}"#,
+        r#"{"id": 6, "code": "typeof n"}"#,
+        r#"{"id": 7, "code": "Array.from({ length: 5 }, (_, i) => i)", "maxRows": 2}"#,
+        r#"{"id": 8, "code": "await new Promise(() => {})", "timeout": 0.2}"#,
+        r#"{"id": 9, "op": "quit"}"#,
+        r#"{"id": 10, "code": "1"}"#,
+    ]
+    .join("\n");
+    let (lines, code) = run_binary("serve", &["pry", "--serve"], &input, &[]);
+    assert_eq!(code, 0);
+    let ready = &lines[0];
+    assert_eq!((ready["ready"].clone(), ready["protocol"].clone(), ready["mode"].clone()), (json!(true), json!(1), json!("normal")));
+
+    let answers = &lines[1..];
+    assert_eq!(answers.len(), 10, "one line per request, and nothing after quit: {answers:#?}");
+    assert_eq!((answers[0]["id"].clone(), answers[0]["result"].clone()), (json!(1), json!(1)));
+    assert_eq!((answers[1]["id"].clone(), answers[1]["result"].clone()), (json!("two"), json!(2)), "variables carry over");
+    assert_eq!((answers[2]["ok"].clone(), answers[2]["mode"].clone()), (json!(false), json!("read-only")), "a request can tighten the mode");
+    assert_eq!(answers[3]["result"], json!(1), "the read-only request changed nothing, and normal is allowed here");
+    assert_eq!(answers[4]["error"]["name"], json!("ProtocolError"));
+    assert_eq!(answers[5]["ok"], json!(true));
+    assert_eq!(answers[6]["result"], json!("undefined"), "reset forgets variables");
+    assert_eq!(answers[7]["truncated"][0]["shown"], json!(2));
+    assert_eq!(answers[8]["error"]["name"], json!("TimeoutError"), "{}", answers[8]);
+    assert_eq!(answers[9]["id"], json!(9));
+    let first = answers[0].as_object().unwrap().keys().next().cloned();
+    assert_eq!(first.as_deref(), Some("id"), "the id comes first");
+}
+
+#[test]
+fn serve_never_loosens_its_starting_mode() {
+    let input = [
+        r#"{"id": 1, "code": "await Users.count()", "mode": "normal"}"#,
+        r#"{"id": 2, "code": "await Users.count()", "mode": "dry-run"}"#,
+        r#"{"id": 3, "code": "await Users.insert({ name: \"x\", email: \"x@example.com\", password: \"x\" })"}"#,
+    ]
+    .join("\n");
+    let (lines, code) = run_binary("serve-ro", &["pry", "--serve"], &input, &[("APP_ENV", "production")]);
+    assert_eq!(code, 0);
+    assert_eq!(lines[0]["mode"], json!("read-only"), "production starts read-only");
+    assert!(lines[1]["error"]["message"].as_str().unwrap().contains("can't loosen it"), "{}", lines[1]);
+    assert!(lines[2]["error"]["message"].as_str().unwrap().contains("can't loosen it"), "{}", lines[2]);
+    assert_eq!(lines[3]["error"]["name"], json!("ReadOnlyError"));
+}

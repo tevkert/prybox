@@ -47,6 +47,7 @@ mod panic_guard;
 pub mod models;
 mod repl;
 pub mod schema;
+pub mod serve;
 mod session;
 
 pub use builder::{Prybox, PryboxBuilder, PryboxConfig, PryboxServiceProvider, Registration};

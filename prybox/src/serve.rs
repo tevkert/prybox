@@ -1,0 +1,225 @@
+//! `pry --serve`: one session that runs scripts sent as JSON lines.
+//!
+//! A tool or an agent keeps the process open and sends one request per line on stdin. Each gets
+//! one response line on stdout, in the shape `--json` prints, with the request's `id`. The
+//! session lives across requests, so variables, the schema, and the database connections carry
+//! over, and only the first request pays for booting the app.
+//!
+//! ```text
+//! → {"id": 1, "code": "const ann = await User.where(\"email\", \"ann@example.com\").first()"}
+//! ← {"id": 1, "ok": true, "result": null, "logs": [], "mode": "read-only", "durationMs": 4}
+//! → {"id": 2, "code": "await ann.books().count()", "timeout": 10}
+//! ← {"id": 2, "ok": true, "result": 3, ...}
+//! ```
+//!
+//! A request may tighten the session's mode for itself (`"mode": "read-only"`), never loosen it:
+//! a server that started read-only, as production does, stays read-only whatever a client sends.
+
+use std::io::Write as _;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use laravel::Application;
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+
+use crate::engine::LogLevel;
+use crate::guard::Mode;
+use crate::session::{Session, SessionOptions};
+
+/// The protocol's version, in the ready line. It changes when a request or response changes
+/// incompatibly.
+pub const PROTOCOL: u32 = 1;
+
+pub(crate) struct Options {
+    pub mode: Mode,
+    pub timeout: Option<Duration>,
+    pub proxies: bool,
+    pub includes: Vec<(String, String)>,
+    pub max_rows: usize,
+    pub environment: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    #[serde(default)]
+    id: Json,
+    /// `eval` (the default when there's code), `reset`, `ping`, or `quit`.
+    #[serde(default)]
+    op: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+    /// `read-only` or `dry-run`, for this request only.
+    #[serde(default)]
+    mode: Option<String>,
+    /// Seconds, for this request only.
+    #[serde(default)]
+    timeout: Option<f64>,
+    #[serde(default, rename = "maxRows")]
+    max_rows: Option<usize>,
+}
+
+/// How much a mode guards: a request may only ask for at least as much as the server started with.
+const fn strictness(mode: Mode) -> u8 {
+    match mode {
+        Mode::Normal => 0,
+        Mode::DryRun => 1,
+        Mode::ReadOnly => 2,
+    }
+}
+
+fn parse_mode(text: &str) -> Option<Mode> {
+    match text {
+        "normal" => Some(Mode::Normal),
+        "read-only" | "readonly" | "read_only" => Some(Mode::ReadOnly),
+        "dry-run" | "dryrun" | "dry_run" => Some(Mode::DryRun),
+        _ => None,
+    }
+}
+
+fn send(line: &Json) {
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "{line}");
+    let _ = stdout.flush();
+}
+
+fn failure(id: &Json, name: &str, message: impl Into<String>) -> Json {
+    json!({ "id": id, "ok": false, "error": { "name": name, "message": message.into(), "stack": null } })
+}
+
+pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<u8> {
+    let logs: Arc<Mutex<Vec<(LogLevel, String)>>> = Arc::default();
+    let start = || {
+        let sink = Arc::clone(&logs);
+        Session::start(
+            app,
+            SessionOptions {
+                mode: options.mode,
+                timeout: options.timeout,
+                relax_declarations: true,
+                origin: "serve".into(),
+                log_sink: Arc::new(move |level, message| sink.lock().unwrap_or_else(PoisonError::into_inner).push((level, message))),
+                table_proxies: options.proxies,
+            },
+        )
+    };
+    let mut session = start().await?;
+    if let Err(message) = include(&session, &options.includes).await {
+        send(&json!({ "ready": false, "error": message }));
+        return Ok(1);
+    }
+    logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+
+    send(&json!({
+        "ready": true,
+        "protocol": PROTOCOL,
+        "prybox": env!("CARGO_PKG_VERSION"),
+        "app": app.config().app.name,
+        "environment": options.environment,
+        "mode": options.mode,
+    }));
+
+    // Lines arrive on a thread, so a request waits without blocking the runtime...
+    let (lines, mut incoming) = tokio::sync::mpsc::unbounded_channel::<String>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let Ok(line) = line else { break };
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    while let Some(line) = incoming.recv().await {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let request: Request = match serde_json::from_str(&line) {
+            Ok(request) => request,
+            Err(error) => {
+                send(&failure(&Json::Null, "ProtocolError", format!("a request is one JSON object per line: {error}")));
+                continue;
+            }
+        };
+        let id = request.id.clone();
+        let op = request.op.as_deref().unwrap_or(if request.code.is_some() { "eval" } else { "" });
+        match op {
+            "ping" => send(&json!({ "id": id, "ok": true, "result": "pong" })),
+            "quit" | "exit" => {
+                send(&json!({ "id": id, "ok": true, "result": null }));
+                break;
+            }
+            // A fresh session: no variables, the schema read again...
+            "reset" => match start().await {
+                Ok(fresh) => {
+                    session = fresh;
+                    let included = include(&session, &options.includes).await;
+                    logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                    send(&match included {
+                        Ok(()) => json!({ "id": id, "ok": true, "result": null }),
+                        Err(message) => failure(&id, "Error", message),
+                    });
+                }
+                Err(error) => send(&failure(&id, "Error", format!("{error:#}"))),
+            },
+            "eval" => {
+                let Some(code) = request.code else {
+                    send(&failure(&id, "ProtocolError", "an eval request needs `code`"));
+                    continue;
+                };
+                let mode = match request.mode.as_deref().map(|text| (text, parse_mode(text))) {
+                    None => options.mode,
+                    Some((text, None)) => {
+                        send(&failure(&id, "ProtocolError", format!("unknown mode `{text}`: use read-only or dry-run")));
+                        continue;
+                    }
+                    Some((_, Some(mode))) if strictness(mode) < strictness(options.mode) => {
+                        send(&failure(
+                            &id,
+                            "ReadOnlyError",
+                            format!(
+                                "this server started in {} mode, and a request can't loosen it; start it with --write to allow writes",
+                                options.mode.label()
+                            ),
+                        ));
+                        continue;
+                    }
+                    Some((_, Some(mode))) => mode,
+                };
+                let timeout = match request.timeout {
+                    Some(seconds) if seconds > 0.0 => Some(Duration::from_secs_f64(seconds)),
+                    Some(_) => None,
+                    None => options.timeout,
+                };
+                session.set_mode(mode);
+                session.set_timeout(timeout);
+                let evaluation = session.eval(&code).await;
+                session.set_mode(options.mode);
+                session.set_timeout(options.timeout);
+
+                let logs = std::mem::take(&mut *logs.lock().unwrap_or_else(PoisonError::into_inner));
+                let report = crate::headless::report(&evaluation, &logs, request.max_rows.unwrap_or(options.max_rows));
+                // The id first, so a reader sees at once which request a line answers...
+                let mut answer = serde_json::Map::new();
+                answer.insert("id".into(), id);
+                if let Json::Object(fields) = report {
+                    answer.extend(fields);
+                }
+                send(&Json::Object(answer));
+            }
+            other => send(&failure(&id, "ProtocolError", format!("unknown op `{other}`: use eval, reset, ping, or quit"))),
+        }
+    }
+    Ok(0)
+}
+
+/// Run the `--include` files in `session`, stopping at the first that fails.
+async fn include(session: &Session, includes: &[(String, String)]) -> Result<(), String> {
+    for (name, source) in includes {
+        if let Err(error) = session.eval(source).await.result {
+            return Err(format!("{name} failed: {}", error.message()));
+        }
+    }
+    Ok(())
+}

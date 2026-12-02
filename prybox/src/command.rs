@@ -60,6 +60,12 @@ pub struct PryArgs {
     #[arg(long)]
     pub no_proxies: bool,
 
+    /// Keep one session open and run scripts sent as JSON lines on stdin, one response per line on
+    /// stdout: `{"id": 1, "code": "await User.count()"}`. For tools and agents that run several
+    /// scripts in a row.
+    #[arg(long, conflicts_with_all = ["file", "execute"])]
+    pub serve: bool,
+
     /// With --json, show at most N items of each list in the result, and say what was cut, so a
     /// large table doesn't flood the caller. 0 shows everything.
     #[arg(long, value_name = "N", default_value_t = crate::headless::DEFAULT_MAX_ROWS)]
@@ -150,6 +156,24 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
         Some(_) => None,
         None => config.default_timeout,
     };
+
+    if args.serve {
+        let mut includes = Vec::with_capacity(args.include.len());
+        for path in &args.include {
+            let source = std::fs::read_to_string(path)
+                .map_err(|error| laravel::Error::msg(format!("can't read `{}`: {error}", path.display())))?;
+            includes.push((path.display().to_string(), source));
+        }
+        let options = crate::serve::Options {
+            mode,
+            timeout,
+            proxies: !args.no_proxies,
+            includes,
+            max_rows: args.max_rows,
+            environment,
+        };
+        return crate::serve::run(app, options).await;
+    }
 
     let script = if let Some(code) = &args.execute {
         Script::Code { source: code.clone(), origin: "execute" }

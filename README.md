@@ -340,6 +340,28 @@ Narrow the query (`where`, `limit`, `pluck`, `count`), page through it with `chu
 
 **Large integers stay exact.** JavaScript numbers hold integers exactly up to 2^53, so a 64-bit ID beyond that reaches scripts as a string of its digits, such as `"9007199254740993"`, and works anywhere an ID goes: `where`, `find`, a model argument, a job's field.
 
+### One session, many scripts: `--serve`
+
+A tool or agent that runs several scripts in a row can keep one session open instead of starting a process per script. `pry --serve` reads one JSON request per line on stdin, and writes one response per line on stdout, in the `--json` shape plus the request's `id`. Variables, the schema, and database connections carry over, so only the first request pays for booting the app.
+
+```shell
+ssh prod 'cd /app && ./app pry --serve'          # read-only, as production starts
+```
+
+```text
+← {"ready":true,"protocol":1,"prybox":"0.1.0","app":"shop","environment":"production","mode":"read-only"}
+→ {"id":1,"code":"const ann = await User.where(\"email\", \"ann@example.com\").first()"}
+← {"id":1,"ok":true,"result":null,"logs":[],"mode":"read-only","durationMs":4}
+→ {"id":2,"code":"await Order.where(\"user_id\", ann.id).count()","timeout":10}
+← {"id":2,"ok":true,"result":3,"logs":[],"mode":"read-only","durationMs":2}
+```
+
+- **A request** takes `code`, and optionally `timeout` (seconds), `maxRows`, and `mode`.
+- **Other ops:** `{"op": "reset"}` starts a fresh session, without variables. `{"op": "ping"}` checks that the server is alive. `{"op": "quit"}`, or the end of stdin, stops it.
+- **The mode can only tighten.** A request's `mode` can make the session stricter for itself (`"read-only"`, `"dry-run"`), never looser. A server that started read-only, as production does, stays read-only whatever a client sends. Start it with `--write` to allow writes.
+- **One request at a time.** Each runs in its own transaction, as `-e` does, so nothing stays open on the database between requests.
+- **Audit:** every script is recorded with the origin `serve`.
+
 ### Modes
 
 | | normal | `--dry-run` | `--read-only` |
