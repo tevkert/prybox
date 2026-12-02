@@ -19,12 +19,12 @@ async fn pry(app: &Application, args: &[&str]) -> (u8, String, String) {
 }
 
 /// Run `script` with `--json` (and `extra` flags), returning the exit code and the JSON report:
-/// stdout's on success, stderr's on failure.
+/// stdout's, either way.
 async fn pry_json(app: &Application, script: &str, extra: &[&str]) -> (u8, Json) {
     let mut args = vec!["-e", script, "--json"];
     args.extend_from_slice(extra);
     let (code, stdout, stderr) = pry(app, &args).await;
-    let report = if code == 0 { stdout.clone() } else { stderr.clone() };
+    let report = stdout.clone();
     let json = serde_json::from_str(report.trim())
         .unwrap_or_else(|error| panic!("expected one JSON object ({error}), got stdout {stdout:?} and stderr {stderr:?}"));
     (code, json)
@@ -89,12 +89,11 @@ async fn json_output_has_a_stable_shape(app: Application) {
 }
 
 #[laravel::test(app = app::testing::create)]
-async fn errors_go_to_stderr_as_json_with_an_exit_code(app: Application) {
-    let (code, stdout, stderr) = pry(&app, &["-e", "null.boom", "--json"]).await;
+async fn errors_go_to_stdout_as_json_with_an_exit_code(app: Application) {
+    let (code, stdout, _) = pry(&app, &["-e", "null.boom", "--json"]).await;
     assert_eq!(code, 1);
-    assert_eq!(stdout, "", "stdout stays clean on failure");
-    let report: Json = serde_json::from_str(stderr.trim()).unwrap();
-    assert_eq!(report["ok"], json!(false));
+    let report: Json = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!((report["v"].clone(), report["ok"].clone()), (json!(1), json!(false)), "one envelope on stdout, failure or not");
     assert_eq!(report["error"]["name"], json!("TypeError"));
     assert!(report["error"]["message"].as_str().unwrap().contains("null"));
 
@@ -103,6 +102,13 @@ async fn errors_go_to_stderr_as_json_with_an_exit_code(app: Application) {
     assert_eq!(report["error"]["name"], json!("RangeError"));
     assert_eq!(report["error"]["message"], json!("custom"));
     assert!(report["error"]["stack"].as_str().unwrap().contains("<input>"), "the stack points at the script");
+
+    // A failure before the script runs is one envelope too...
+    let (code, stdout, _) = pry(&app, &["/no/such/script.js", "--json"]).await;
+    assert_eq!(code, 1);
+    let report: Json = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!((report["phase"].clone(), report["error"]["name"].clone()), (json!("setup"), json!("SetupError")), "{report}");
+    assert!(report["error"]["message"].as_str().unwrap().contains("/no/such/script.js"));
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -930,8 +936,8 @@ async fn sessions_list_functions_and_models(app: Application) {
 async fn a_panic_in_app_code_is_a_catchable_error(app: Application) {
     let (code, stdout, stderr) = pry(&app, &["-e", "crash(3)", "--json"]).await;
     assert_eq!(code, 1);
-    assert_eq!(stdout, "");
-    let report: Json = serde_json::from_str(stderr.trim()).unwrap_or_else(|_| panic!("stderr is exactly one JSON object: {stderr:?}"));
+    let report: Json = serde_json::from_str(stdout.trim()).unwrap_or_else(|_| panic!("stdout is exactly one JSON object: {stdout:?}"));
+    assert!(!stderr.contains("panicked at"), "the panic doesn't print over the output: {stderr:?}");
     assert_eq!(report["error"]["name"], json!("PanicError"));
     let message = report["error"]["message"].as_str().unwrap();
     assert!(message.contains("index out of bounds") && message.contains("services/mod.rs"), "{message}");
@@ -1851,6 +1857,7 @@ fn serve_runs_scripts_in_one_session() {
         r#"{"id": 6, "code": "typeof n"}"#,
         r#"{"id": 7, "code": "Array.from({ length: 5 }, (_, i) => i)", "maxRows": 2}"#,
         r#"{"id": 8, "code": "await new Promise(() => {})", "timeout": 0.2}"#,
+        r#"{"id": "d", "op": "describe"}"#,
         r#"{"id": 9, "op": "quit"}"#,
         r#"{"id": 10, "code": "1"}"#,
     ]
@@ -1858,10 +1865,10 @@ fn serve_runs_scripts_in_one_session() {
     let (lines, code) = run_binary("serve", &["pry", "--serve"], &input, &[]);
     assert_eq!(code, 0);
     let ready = &lines[0];
-    assert_eq!((ready["ready"].clone(), ready["protocol"].clone(), ready["mode"].clone()), (json!(true), json!(1), json!("normal")));
+    assert_eq!((ready["ready"].clone(), ready["v"].clone(), ready["mode"].clone()), (json!(true), json!(1), json!("normal")));
 
     let answers = &lines[1..];
-    assert_eq!(answers.len(), 10, "one line per request, and nothing after quit: {answers:#?}");
+    assert_eq!(answers.len(), 11, "one line per request, and nothing after quit: {answers:#?}");
     assert_eq!((answers[0]["id"].clone(), answers[0]["result"].clone()), (json!(1), json!(1)));
     assert_eq!((answers[1]["id"].clone(), answers[1]["result"].clone()), (json!("two"), json!(2)), "variables carry over");
     assert_eq!((answers[2]["ok"].clone(), answers[2]["mode"].clone()), (json!(false), json!("read-only")), "a request can tighten the mode");
@@ -1871,7 +1878,9 @@ fn serve_runs_scripts_in_one_session() {
     assert_eq!(answers[6]["result"], json!("undefined"), "reset forgets variables");
     assert_eq!(answers[7]["truncated"][0]["shown"], json!(2));
     assert_eq!(answers[8]["error"]["name"], json!("TimeoutError"), "{}", answers[8]);
-    assert_eq!(answers[9]["id"], json!(9));
+    assert_eq!(answers[9]["id"], json!("d"));
+    assert!(answers[9]["result"]["models"].as_array().is_some_and(|models| !models.is_empty()), "describe, over the protocol");
+    assert_eq!(answers[10]["id"], json!(9));
     let first = answers[0].as_object().unwrap().keys().next().cloned();
     assert_eq!(first.as_deref(), Some("id"), "the id comes first");
 }
@@ -1890,4 +1899,44 @@ fn serve_never_loosens_its_starting_mode() {
     assert!(lines[1]["error"]["message"].as_str().unwrap().contains("can't loosen it"), "{}", lines[1]);
     assert!(lines[2]["error"]["message"].as_str().unwrap().contains("can't loosen it"), "{}", lines[2]);
     assert_eq!(lines[3]["error"]["name"], json!("ReadOnlyError"));
+}
+
+// -------------------------------------------------------------------------------------------------
+// describe(), and one shape for what scripts read
+// -------------------------------------------------------------------------------------------------
+
+#[laravel::test(app = app::testing::create)]
+async fn describe_shows_the_whole_app_in_one_call(app: Application) {
+    let described = eval(&app, "await prybox.describe()").await;
+    for key in ["v", "prybox", "app", "mode", "connections", "tables", "models", "functions", "jobs", "events", "notifications", "routes", "config", "api"] {
+        assert!(described.get(key).is_some(), "describe() has {key}");
+    }
+    assert!(described["tables"].as_array().unwrap().contains(&json!("books")));
+    let user = described["models"].as_array().unwrap().iter().find(|model| model["name"] == "User").unwrap();
+    assert!(user["relations"].as_array().unwrap().contains(&json!("books")));
+    let wrote = user["methods"].as_array().unwrap().iter().find(|method| method["name"] == "wrote").unwrap();
+    assert_eq!(wrote["params"], json!([{ "name": "book", "type": "Book" }]), "parameters as objects, types without module paths");
+    let greet = described["functions"].as_array().unwrap().iter().find(|function| function["name"] == "greet").unwrap();
+    assert_eq!((greet["readOnly"].clone(), greet["params"].clone()), (json!(true), json!([{ "name": "user", "type": "Option<User>" }])));
+    assert!(described["events"].as_array().unwrap().contains(&json!("BookPublished")));
+    assert!(described["routes"].as_array().unwrap().iter().any(|route| route["uri"] == "/api/books"));
+
+    // ...and the same from the command line, whole, with no list cut short.
+    let (code, stdout, _) = pry(&app, &["--describe"]).await;
+    assert_eq!(code, 0);
+    let report: Json = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(report["result"]["models"], described["models"]);
+    assert!(report.get("truncated").is_none());
+}
+
+#[laravel::test(app = app::testing::create)]
+async fn scripts_read_one_consistent_shape(app: Application) {
+    seed(&app).await;
+    let script = r#"[
+        (await db.columns("books")).find(c => c.name === "id").autoIncrement,
+        (await Books.where("id", 1).where("title", "Dune").toSql()).bindings,
+        (await Book.where("title", "Dune").first()).created_at === (await Books.where("title", "Dune").first()).created_at,
+        (await Book.first()).created_at.endsWith("Z"),
+    ]"#;
+    assert_eq!(eval(&app, script).await, json!([true, [1, "Dune"], true, true]), "camelCase keys, plain bindings, one date format");
 }

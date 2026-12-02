@@ -4,7 +4,7 @@ An interactive REPL and production scripting console for [Laravel for Rust](http
 
 - **Scripts in JavaScript.** prybox embeds QuickJS through `rquickjs`. You get top-level `await`, and variables persist across REPL turns.
 - **A real line editor.** Built on `reedline`: bracketed paste, true multiline editing, Enter that knows when a statement is incomplete, syntax highlighting, tab completion of tables and columns, and Ctrl+R history search. It runs inline, so your terminal's scrollback and native text selection keep working.
-- **Agent- and script-friendly.** `-e`, piped stdin, `--json` on stdout, errors on stderr, and exit codes that mean something.
+- **Agent- and script-friendly.** `-e`, piped stdin, `--describe`, one versioned JSON envelope on stdout, exit codes that mean something, and `--serve` for many scripts in one session.
 - **Production guardrails.** `--read-only`, `--dry-run`, `--timeout`, and an audit hook.
 
 ## Install
@@ -313,12 +313,24 @@ echo 'await db.query("select count(*) as n from jobs")' | ./app pry --json --rea
 ./app pry scripts/backfill.js --dry-run          # see what it would change, then roll it back
 ```
 
-With `--json`, stdout gets one object on success, and stderr gets one object on failure (stdout stays empty):
+With `--json`, stdout gets exactly one object, success or failure. `v` is the envelope's version, which changes only when a field changes incompatibly:
 
 ```json
-{"ok":true,"result":{"id":1,"email":"taylor@example.com"},"logs":[],"mode":"read-only","durationMs":3}
-{"ok":false,"error":{"name":"ReadOnlyError","message":"updating `users` is not allowed in read-only mode","stack":null},"logs":[],"mode":"read-only","durationMs":1}
+{"v":1,"ok":true,"result":{"id":1,"email":"taylor@example.com"},"logs":[],"mode":"read-only","durationMs":3}
+{"v":1,"ok":false,"error":{"name":"ReadOnlyError","message":"updating `users` is not allowed in read-only mode","stack":null},"logs":[],"mode":"read-only","durationMs":1}
 ```
+
+A failure before the script runs, such as a file that can't be read, has `"phase": "setup"` and the error name `SetupError`.
+
+**Discover the app in one call.** `./app pry --describe` (or `await prybox.describe()`) prints everything scripts can reach, as JSON:
+- the app, its environment, and the session's mode;
+- connections and tables;
+- models, with their columns, relations, scopes, methods, and factory states;
+- functions and service methods, with typed parameters;
+- jobs, events, notifications, routes, and config sections;
+- a summary of the scripting API.
+
+It's an agent's natural first call. In the REPL, `/help` lists the same names.
 
 | Exit code | Meaning |
 | --- | --- |

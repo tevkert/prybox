@@ -60,6 +60,11 @@ pub struct PryArgs {
     #[arg(long)]
     pub no_proxies: bool,
 
+    /// Print everything this app offers scripts, as JSON: models, functions, jobs, events,
+    /// notifications, routes, tables, and the session's mode. An agent's first call.
+    #[arg(long, conflicts_with_all = ["file", "execute", "serve"])]
+    pub describe: bool,
+
     /// Keep one session open and run scripts sent as JSON lines on stdin, one response per line on
     /// stdout: `{"id": 1, "code": "await User.count()"}`. For tools and agents that run several
     /// scripts in a row.
@@ -127,7 +132,15 @@ impl Parser for Pry {}
 #[laravel::console::command(long_running)]
 impl Pry {
     async fn handle(self, app: &Application, console: &mut Console) -> laravel::Result<u8> {
-        run(self.args, app, console).await
+        let json = self.args.json;
+        match run(self.args, app, console).await {
+            // With --json, a failure before the script runs is still one object on stdout...
+            Err(error) if json => {
+                console.line(crate::headless::setup_failure(&format!("{error:#}")).to_string());
+                Ok(crate::headless::EXIT_ERROR)
+            }
+            result => result,
+        }
     }
 }
 
@@ -175,7 +188,9 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
         return crate::serve::run(app, options).await;
     }
 
-    let script = if let Some(code) = &args.execute {
+    let script = if args.describe {
+        Script::Code { source: "await prybox.describe()".into(), origin: "describe" }
+    } else if let Some(code) = &args.execute {
         Script::Code { source: code.clone(), origin: "execute" }
     } else if let Some(file) = &args.file {
         let source = std::fs::read_to_string(file)
@@ -184,7 +199,12 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
     } else if std::io::stdin().is_terminal() && console.is_interactive() {
         Script::Interactive
     } else if std::io::stdin().is_terminal() {
-        console.error("Nothing to run: pass code with -e, a file, or pipe a script to stdin.");
+        let message = "Nothing to run: pass code with -e, a file, or pipe a script to stdin.";
+        if args.json {
+            console.line(crate::headless::setup_failure(message).to_string());
+        } else {
+            console.error(message);
+        }
         return Ok(2);
     } else {
         let mut source = String::new();
@@ -204,11 +224,11 @@ async fn run(args: PryArgs, app: &Application, console: &mut Console) -> laravel
             let options = crate::headless::Options {
                 mode,
                 timeout,
-                json: args.json,
+                json: args.json || args.describe,
                 origin,
                 proxies: !args.no_proxies,
                 includes,
-                max_rows: args.max_rows,
+                max_rows: if args.describe { 0 } else { args.max_rows },
             };
             crate::headless::run(app, console, &source, options).await
         }

@@ -3,7 +3,7 @@
 //! The output contract, for people and for agents:
 //!
 //! - stdout gets the value of the script's last expression (and its `console.log` lines). With
-//!   `--json`, stdout gets exactly one JSON object: `{"ok": true, "result": ..., "logs": [...],
+//!   `--json`, stdout gets exactly one JSON object: `{"v": 1, "ok": true, "result": ..., "logs": [...],
 //!   "mode": ..., "durationMs": ...}`.
 //! - stderr gets errors. With `--json`, a failure writes one JSON object to stderr instead:
 //!   `{"ok": false, "error": {"name", "message", "stack"}, ...}`, and nothing to stdout.
@@ -44,6 +44,22 @@ pub(crate) struct Options {
     pub includes: Vec<(String, String)>,
     /// With `--json`, the most items of each list the result shows; 0 for all.
     pub max_rows: usize,
+}
+
+/// The version of the JSON envelope `--json` and `--serve` print, as its `v` field. It changes
+/// when a field changes incompatibly; new fields don't change it.
+pub const ENVELOPE: u32 = 1;
+
+/// A failure before any script ran, such as an unreadable file, in the envelope's shape.
+#[must_use]
+pub fn setup_failure(message: &str) -> Json {
+    json!({
+        "v": ENVELOPE,
+        "ok": false,
+        "phase": "setup",
+        "error": { "name": "SetupError", "message": message, "stack": null },
+        "logs": [],
+    })
 }
 
 /// How many items of each list `--json` shows unless `--max-rows` says otherwise.
@@ -125,19 +141,17 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
 
     if options.json {
         let report = report(&evaluation, &logs, options.max_rows);
+        // One object on stdout either way: the exit code and `ok` say how it went...
+        console.line(report.to_string());
         return Ok(match &evaluation.result {
-            Ok(_) => {
-                console.line(report.to_string());
-                EXIT_OK
-            }
-            Err(error) => {
-                console.error(report.to_string());
-                exit_code(error)
-            }
+            Ok(_) => EXIT_OK,
+            Err(error) => exit_code(error),
         });
     }
 
-    let color = std::io::stdout().is_terminal();
+    // Colors only for a person at a terminal, and never with NO_COLOR set (no-color.org)...
+    let no_color = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
+    let color = !no_color && console.is_interactive() && std::io::stdout().is_terminal();
     let style = RenderStyle { color, auto_table: true, width: None, raw_strings: true };
     for (level, message) in logs {
         match level {
@@ -167,7 +181,7 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
             Ok(EXIT_OK)
         }
         Err(error) => {
-            console.error(output::error(error, std::io::stderr().is_terminal()));
+            console.error(output::error(error, !no_color && console.is_interactive() && std::io::stderr().is_terminal()));
             Ok(exit_code(error))
         }
     }
@@ -179,7 +193,8 @@ pub(crate) async fn run(app: &Application, console: &mut Console, source: &str, 
 pub(crate) fn report(evaluation: &Evaluation, logs: &[(LogLevel, String)], max_rows: usize) -> Json {
     let logs: Vec<Json> = logs.iter().map(|(level, message)| log_json(*level, message)).collect();
     let duration_ms = u64::try_from(evaluation.duration.as_millis()).unwrap_or(u64::MAX);
-    let mut report = match &evaluation.result {
+    let mut report = json!({ "v": ENVELOPE });
+    let body = match &evaluation.result {
         Ok(output) => {
             let mut result = output.to_json();
             let mut cut = Vec::new();
@@ -200,6 +215,9 @@ pub(crate) fn report(evaluation: &Evaluation, logs: &[(LogLevel, String)], max_r
             "error": { "name": error.name(), "message": error.message(), "stack": error.stack() },
         }),
     };
+    if let (Json::Object(report), Json::Object(body)) = (&mut report, body) {
+        report.extend(body);
+    }
     report["logs"] = json!(logs);
     report["mode"] = json!(evaluation.mode);
     report["durationMs"] = json!(duration_ms);

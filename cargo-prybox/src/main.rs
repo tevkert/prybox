@@ -340,14 +340,25 @@ fn install(options: Options) -> Result<(), String> {
 
     // 6. The agent skill...
     let skill_file = root.join(".agents/skills/prybox/SKILL.md");
-    if skill_file.exists() {
-        println!("  ✓ .agents/skills/prybox/SKILL.md already exists");
-    } else {
-        if !options.dry_run {
-            std::fs::create_dir_all(skill_file.parent().unwrap_or(&root)).map_err(|error| error.to_string())?;
-            std::fs::write(&skill_file, agent_skill(&binary, command)).map_err(|error| format!("can't write the agent skill: {error}"))?;
+    let fresh = agent_skill(&binary, command);
+    let existing = std::fs::read_to_string(&skill_file).ok();
+    let would = if options.dry_run { "would have " } else { "" };
+    match cargo_prybox::skill_update(existing.as_deref(), &fresh) {
+        cargo_prybox::SkillUpdate::Current => println!("  ✓ .agents/skills/prybox/SKILL.md is up to date"),
+        cargo_prybox::SkillUpdate::Kept => println!(
+            "  - .agents/skills/prybox/SKILL.md has your edits (no prybox marker), so it's left as is"
+        ),
+        update => {
+            if !options.dry_run {
+                std::fs::create_dir_all(skill_file.parent().unwrap_or(&root)).map_err(|error| error.to_string())?;
+                std::fs::write(&skill_file, &fresh).map_err(|error| format!("can't write the agent skill: {error}"))?;
+            }
+            if update == cargo_prybox::SkillUpdate::Write {
+                println!("  ✓ {would}added .agents/skills/prybox/SKILL.md, which teaches coding agents to query the app");
+            } else {
+                println!("  ✓ {would}refreshed .agents/skills/prybox/SKILL.md for this version of prybox");
+            }
         }
-        println!("  ✓ {} .agents/skills/prybox/SKILL.md, which teaches coding agents to query the app", if options.dry_run { "would add" } else { "added" });
     }
     let agents_file = root.join("AGENTS.md");
     if let Ok(agents) = std::fs::read_to_string(&agents_file) {

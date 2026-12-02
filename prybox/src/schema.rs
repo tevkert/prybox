@@ -10,6 +10,7 @@ use serde::Serialize;
 
 /// One column of a table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ColumnInfo {
     /// The column's name.
     pub name: String,
@@ -26,6 +27,7 @@ pub struct ColumnInfo {
 
 /// One table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TableInfo {
     /// The table's name.
     pub name: String,

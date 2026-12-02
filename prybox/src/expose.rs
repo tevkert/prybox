@@ -35,11 +35,13 @@ pub(crate) fn registered() -> Vec<&'static FnRegistration> {
 
 /// What a session knows about one script function, for `/fns` and completion.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FunctionInfo {
     /// The script's name for it.
     pub name: String,
     /// Its parameters, as `(name, Rust type)`. Empty for `.with_fn` functions, whose arguments
-    /// prybox can't see.
+    /// prybox can't see. Scripts see each as `{ name, type }`, with module paths trimmed.
+    #[serde(serialize_with = "params_json")]
     pub params: Vec<(String, String)>,
     /// Its doc comment.
     pub doc: String,
@@ -47,6 +49,38 @@ pub struct FunctionInfo {
     pub read_only: bool,
     /// `expose` for `#[prybox::expose]`, `with_fn` for the builder.
     pub source: &'static str,
+}
+
+/// A Rust type as scripts see it, without module paths: `Option<crate::models::User>` is
+/// `Option<User>`.
+pub(crate) fn short_type(ty: &str) -> String {
+    let mut out = String::with_capacity(ty.len());
+    let mut segment = String::new();
+    let mut chars = ty.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ':' && chars.peek() == Some(&':') {
+            chars.next();
+            segment.clear();
+        } else if c.is_alphanumeric() || c == '_' {
+            segment.push(c);
+        } else {
+            out.push_str(&segment);
+            segment.clear();
+            out.push(c);
+        }
+    }
+    out.push_str(&segment);
+    out
+}
+
+/// Parameters as `[{ "name": .., "type": .. }]`.
+pub(crate) fn params_json<S: serde::Serializer>(params: &[(String, String)], serializer: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq as _;
+    let mut seq = serializer.serialize_seq(Some(params.len()))?;
+    for (name, ty) in params {
+        seq.serialize_element(&serde_json::json!({ "name": name, "type": short_type(ty) }))?;
+    }
+    seq.end()
 }
 
 /// Helpers the generated code calls. Not a public API.
@@ -234,5 +268,15 @@ pub mod support {
             drop(self.take());
             laravel::Error::msg(format!("failed with a `{}`", std::any::type_name::<E>()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn trims_module_paths_from_types() {
+        assert_eq!(super::short_type("Option<crate::models::User>"), "Option<User>");
+        assert_eq!(super::short_type("Vec<(i64,std::string::String)>"), "Vec<(i64,String)>");
+        assert_eq!(super::short_type("i64"), "i64");
     }
 }

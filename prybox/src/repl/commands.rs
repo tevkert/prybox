@@ -78,7 +78,7 @@ pub(crate) async fn run(session: &Session, editor: &super::editor::Editor, state
     let style = RenderStyle { color: true, auto_table: true, width: None, raw_strings: false };
 
     match name {
-        "/help" | "/h" | "/?" => println!("{}", help()),
+        "/help" | "/h" | "/?" => println!("{}{}", help(), app_help(session)),
         "/quit" | "/exit" | "/q" => return Outcome::Quit,
         "/clear" | "/cls" => return Outcome::ClearScreen,
 
@@ -457,6 +457,46 @@ async fn edit(initial: &str) -> Result<String, String> {
     text
 }
 
+/// What this app offers scripts, from the session: its models, functions, jobs, events, and
+/// notifications, so `/help` shows the real names rather than the demo's.
+fn app_help(session: &Session) -> String {
+    let heading = |text: &str| palette::KEY.paint(text.to_owned()).to_string();
+    let list = |names: Vec<String>| {
+        let shown: Vec<String> = names.iter().take(12).cloned().collect();
+        let more = names.len().saturating_sub(shown.len());
+        let mut text = shown.join(", ");
+        if more > 0 {
+            text.push_str(&format!(", and {more} more"));
+        }
+        text
+    };
+    let mut lines = Vec::new();
+    let models: Vec<String> = session.models().into_iter().map(|(name, _, _)| name).collect();
+    if !models.is_empty() {
+        lines.push(format!("  models         {}   (/models)", list(models)));
+    }
+    let functions: Vec<String> = session.functions().iter().map(|function| function.name.clone()).collect();
+    if !functions.is_empty() {
+        lines.push(format!("  functions      {}   (/fns)", list(functions)));
+    }
+    let jobs: Vec<String> = session.jobs().into_iter().map(|(short_name, _)| short_name).collect();
+    if !jobs.is_empty() {
+        lines.push(format!("  jobs           {}   queue.dispatch(\"Name\", {{ .. }})", list(jobs)));
+    }
+    let events: Vec<String> = crate::events::events().iter().map(|event| event.name.to_owned()).collect();
+    if !events.is_empty() {
+        lines.push(format!("  events         {}   events.dispatch(\"Name\", {{ .. }})", list(events)));
+    }
+    let notifications: Vec<String> = crate::events::notifications().iter().map(|n| n.name.to_owned()).collect();
+    if !notifications.is_empty() {
+        lines.push(format!("  notifications  {}   notify(user, \"Name\", {{ .. }})", list(notifications)));
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!("{}\n{}\n  Everything at once, as JSON: await prybox.describe()\n", heading("In this app"), lines.join("\n"))
+}
+
 fn help() -> String {
     let heading = |text: &str| palette::KEY.paint(text.to_owned()).to_string();
     let mut out = String::new();
@@ -469,11 +509,12 @@ fn help() -> String {
     out.push_str(&heading("Scripting (JavaScript with top-level await)"));
     out.push_str(
         r#"
-  await Books.where("pages", ">", 300).orderBy("title").limit(5).get()
+  await User.where("email", e).with("books").first()   User.whereHas("books", q => ..).count()
+  await user.update({ .. })   user.someMethod()   User.factory().count(3).create()
+  await Books.where("pages", ">", 300).orderBy("title").limit(5).get()   (the raw table)
   await Books.find(1)        .first()  .count()  .exists()  .pluck("title")  .sum("pages")
   await Books.whereIn("id", [1, 2]).whereNull("published_at").select("id", "title").get()
   await Books.create({ title: "Dune", user_id: 1 })    .insert([...])
-  await User.where("email", e).with("books").first()   User.has("books").admins()   (models: /models)
   await Books.where("id", 1).update({ title: "Dune" })   .delete()   .increment("pages")
   await db.query("select * from books where id = ?", [1])    db.scalar(..)   db.execute(..)
   await db.transaction(async () => { ... })

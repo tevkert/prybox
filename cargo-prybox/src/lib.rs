@@ -81,7 +81,37 @@ fn add_macro(source: &str, name: &str, comment: &str) -> SourceEdit {
 /// and whose console command is `command`.
 #[must_use]
 pub fn agent_skill(binary: &str, command: &str) -> String {
-    include_str!("../templates/SKILL.md").replace("{{BINARY}}", binary).replace("{{COMMAND}}", command)
+    include_str!("../templates/SKILL.md")
+        .replace("{{BINARY}}", binary)
+        .replace("{{COMMAND}}", command)
+        .replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))
+}
+
+/// The marker that says the installer wrote the skill and may refresh it.
+const SKILL_MARKER: &str = "<!-- prybox-skill ";
+
+/// What installing does to the agent skill.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SkillUpdate {
+    /// There's none yet: write it.
+    Write,
+    /// The installer wrote it, and this version's differs: write it again.
+    Refresh,
+    /// It's already this version's.
+    Current,
+    /// Someone removed the marker to keep their edits: leave it.
+    Kept,
+}
+
+/// Whether to write the agent skill, given the file there now, if any, and this version's.
+#[must_use]
+pub fn skill_update(existing: Option<&str>, fresh: &str) -> SkillUpdate {
+    match existing {
+        None => SkillUpdate::Write,
+        Some(existing) if existing == fresh => SkillUpdate::Current,
+        Some(existing) if existing.contains(SKILL_MARKER) => SkillUpdate::Refresh,
+        Some(_) => SkillUpdate::Kept,
+    }
 }
 
 /// Point `AGENTS.md` at the prybox skill, unless it already mentions prybox.
@@ -267,6 +297,23 @@ fn find_code(source: &str, needle: &str, from: usize) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod skill_tests {
+    use super::*;
+
+    #[test]
+    fn refreshes_the_skill_it_wrote_and_keeps_an_edited_one() {
+        let fresh = agent_skill("shop", "pry");
+        assert!(fresh.contains(SKILL_MARKER) && fresh.contains(env!("CARGO_PKG_VERSION")));
+        assert_eq!(skill_update(None, &fresh), SkillUpdate::Write);
+        assert_eq!(skill_update(Some(&fresh), &fresh), SkillUpdate::Current);
+        let older = fresh.replace(env!("CARGO_PKG_VERSION"), "0.0.1");
+        assert_eq!(skill_update(Some(&older), &fresh), SkillUpdate::Refresh);
+        let edited: String = fresh.lines().filter(|line| !line.contains(SKILL_MARKER)).collect::<Vec<_>>().join("\n");
+        assert_eq!(skill_update(Some(&edited), &fresh), SkillUpdate::Kept);
+    }
 }
 
 #[cfg(test)]

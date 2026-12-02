@@ -3,11 +3,18 @@ name: prybox
 description: Query and inspect this Laravel for Rust app's real data and code from the command line with prybox (`cargo pry -e '<js>' --json --read-only`). Use it to look at database rows, check the schema, verify what a change did, call the app's exposed functions, or reproduce a bug against real data, instead of writing throwaway Rust or raw SQL.
 ---
 
-# prybox: query the running app
+<!-- prybox-skill {{VERSION}}: written by `cargo prybox install`, which refreshes it. Delete this line to keep your own edits. -->
+
+# prybox: query the app
 
 prybox is this app's console, like `php artisan tinker`. Scripts are JavaScript with top-level
-`await`, run against the real app: its database, models, cache, queue, and the functions the app
-exposes. The value of the last expression is the result.
+`await`. Each run boots the app in its own process, against the app's real database, models, cache,
+and queue, and the code the app exposes. It isn't attached to a running server: a singleton's state
+starts fresh in every run. The value of the last expression is the result.
+
+**Start with `cargo pry --describe`.** It prints, as JSON, everything this app offers scripts: its
+models (columns, relations, scopes, methods), functions and service methods, jobs, events,
+notifications, routes, tables, and connections, plus the scripting API at a glance.
 
 ## How to run it
 
@@ -15,10 +22,13 @@ exposes. The value of the last expression is the result.
 cargo pry -e '<code>' --json --read-only --timeout 30
 ```
 
-- Always pass `--read-only` unless the user asked you to change data. It refuses every write and
-  rolls each run back. Use `--dry-run` to preview a write: database writes run, then roll back.
-- `--json` prints exactly one JSON object on stdout, `{"ok": true, "result": ..., "logs": [...]}`.
-  A failure prints `{"ok": false, "error": {"name", "message", "stack"}}` on stderr instead.
+- Always pass `--read-only` unless the user asked you to change data. It refuses database writes
+  and prybox's own write operations, and rolls each run back. It can't stop app code from calling
+  outside services: a route handler or a function marked read-only may still send mail.
+  Use `--dry-run` to preview a write: database writes run, then roll back.
+- `--json` prints exactly one JSON object on stdout, success or failure:
+  `{"v": 1, "ok": true, "result": ..., "logs": [...]}` or `{"v": 1, "ok": false, "error": {"name", "message", "stack"}}`.
+  A failure before the script runs has `"phase": "setup"`.
 - Exit codes: 0 ran, 1 the script threw, 2 bad flags, 3 read-only or dry-run refused a write, 124 timed out.
 - With `--json`, each list in the result shows at most 200 items; a `truncated` field says what was cut.
   Narrow the query (`where`, `limit`, `pluck`, `count`) rather than raising `--max-rows`.
@@ -35,6 +45,7 @@ cargo pry -e '<code>' --json --read-only --timeout 30
 ## Discover what's available
 
 ```js
+await prybox.describe()    // everything below, at once (also `cargo pry --describe`)
 await prybox.models()      // models: name, table, columns, relations
 await prybox.functions()   // the app's functions scripts may call, with their parameters;
                            // "Billing.refund" is a service method: await Billing.refund(42)

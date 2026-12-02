@@ -1087,6 +1087,8 @@
 
   // What this app offers scripts, for people and agents alike (the REPL's /models and /fns).
   define('prybox', {
+    // Everything this app offers scripts, in one call: models, functions, jobs, events, ...
+    describe: () => call('meta.describe'),
     models: () => call('meta.models'),
     functions: () => call('meta.functions'),
     tables: () => (features.includes('database') ? call('db.tables', null) : Promise.resolve([])),

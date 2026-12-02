@@ -15,38 +15,8 @@ pub(super) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
     let mode = state.mode();
     match name {
         "meta.functions" => Ok(serde_json::to_value(&state.function_info)?),
-        "meta.models" => {
-            #[cfg(feature = "database")]
-            {
-                Ok(Json::Array(
-                    state
-                        .models
-                        .iter()
-                        .map(|model| {
-                            json!({
-                                "name": model.name,
-                                "table": model.table,
-                                "key": model.key,
-                                "columns": model.columns,
-                                "relations": model.relations,
-                                "secretColumns": model.secret_columns,
-                                "factory": model.has_factory.then_some(model.factory_states),
-                                "scopes": model.condition_scopes.iter().chain(model.builder_scopes).collect::<Vec<_>>(),
-                                "methods": model.methods.iter().map(|method| json!({
-                                    "name": method.name,
-                                    "on": if method.on_record { "record" } else { "model" },
-                                    "params": method.params,
-                                    "readOnly": method.read_only,
-                                    "doc": method.doc,
-                                })).collect::<Vec<_>>(),
-                            })
-                        })
-                        .collect(),
-                ))
-            }
-            #[cfg(not(feature = "database"))]
-            Ok(json!([]))
-        }
+        "meta.models" => Ok(models_json(state)),
+        "meta.describe" => Ok(describe(state)),
         "meta.mode" => Ok(json!(state.mode())),
         "clock" => {
             // Milliseconds on a monotonic clock, for `timeit`...
@@ -397,3 +367,92 @@ mod tests {
         assert!(split_command_line("a 'b").is_err());
     }
 }
+
+/// Each model, as `prybox.models()` shows it.
+fn models_json(state: &State) -> Json {
+    #[cfg(feature = "database")]
+    {
+        Json::Array(
+            state
+                .models
+                .iter()
+                .map(|model| {
+                    json!({
+                        "name": model.name,
+                        "table": model.table,
+                        "connection": model.connection,
+                        "key": model.key,
+                        "columns": model.columns,
+                        "relations": model.relations,
+                        "secretColumns": model.secret_columns,
+                        "factory": model.has_factory.then_some(model.factory_states),
+                        "scopes": model.condition_scopes.iter().chain(model.builder_scopes).collect::<Vec<_>>(),
+                        "methods": model.methods.iter().map(|method| json!({
+                            "name": method.name,
+                            "on": if method.on_record { "record" } else { "model" },
+                            "params": method.params.iter().map(|(name, ty)| json!({ "name": name, "type": crate::expose::short_type(ty) })).collect::<Vec<_>>(),
+                            "readOnly": method.read_only,
+                            "doc": method.doc,
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect(),
+        )
+    }
+    #[cfg(not(feature = "database"))]
+    {
+        let _ = state;
+        json!([])
+    }
+}
+
+/// Everything a script can reach in this app, in one object, for `prybox.describe()`,
+/// `--describe`, and an agent's first look: so it needn't make a call per kind of thing.
+fn describe(state: &State) -> Json {
+    let config = state.app.config();
+    #[cfg(feature = "database")]
+    let (tables, connections) = (
+        state.with_schema(None, |schema| json!(schema.table_names())),
+        json!({ "default": config.database.default, "names": config.database.connections.keys().collect::<Vec<_>>() }),
+    );
+    #[cfg(not(feature = "database"))]
+    let (tables, connections) = (json!([]), json!(null));
+
+    let config_sections = match config_value(state, None) {
+        Ok(Json::Object(sections)) => json!(sections.keys().collect::<Vec<_>>()),
+        _ => json!([]),
+    };
+    json!({
+        "v": crate::headless::ENVELOPE,
+        "prybox": env!("CARGO_PKG_VERSION"),
+        "app": { "name": config.app.name, "environment": config.app.env.as_str() },
+        "mode": state.mode(),
+        "connections": connections,
+        "tables": tables,
+        "models": models_json(state),
+        "functions": serde_json::to_value(&state.function_info).unwrap_or_default(),
+        "jobs": state.jobs.iter().map(|job| json!({ "name": job.name, "type": job.short_name })).collect::<Vec<_>>(),
+        "events": crate::events::events().iter().map(|event| event.name).collect::<Vec<_>>(),
+        "notifications": crate::events::notifications()
+            .iter()
+            .map(|notification| json!({ "name": notification.name, "notifiable": notification.notifiable }))
+            .collect::<Vec<_>>(),
+        "routes": state.app.routes().iter().map(|route| json!({ "methods": route.methods, "uri": route.uri })).collect::<Vec<_>>(),
+        "config": config_sections,
+        "api": API_SUMMARY,
+    })
+}
+
+/// The scripting API at a glance, for `describe()`. The README has the rest.
+const API_SUMMARY: &[&str] = &[
+    "Models: Model.where(col, op, value).orWhere(..).whereHas(rel, q => ..).with(rel).withCount(rel).orderBy(col).limit(n).get() / first() / find(key) / count() / pluck(col) / sum(col)",
+    "Records: record.update({..}), record.delete(), record.refresh(), record.load(rel), and the model's own methods",
+    "Writes through models: Model.create({..}), Model.factory().state().count(n).create({..}), query.update({..}) / delete() (updateAll / deleteAll for no where)",
+    "Tables: db.table(name) or the Pascal-case global (Books), with joins, groupBy, having, select(col, db.count(col).as(name)), and raw fragments",
+    "Large tables: query.chunkById(500, async rows => ..), for await (const row of query.lazyById()) ..",
+    "SQL: db.query(sql, params), db.first, db.scalar, db.execute; db.transaction(async () => ..); db.connection(name) for another connection",
+    "App code: functions and Service.method(..) from prybox.functions(); events.dispatch(name, fields); notify(records, name, fields, { queue })",
+    "Queue: queue.dispatch(job, fields, { queue, delay }), queue.dispatchSync(job, fields)",
+    "Requests: app.get(uri, { as: user }), app.post(uri, json, { as })",
+    "Other: config(key), cache.get/put/forget, storage.get/put, http.get/post, artisan(command), crypt, hash",
+];

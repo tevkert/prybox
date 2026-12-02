@@ -190,7 +190,7 @@ fn build(manifest: &Path, package: Option<&str>, release: bool) -> Result<PathBu
     let (finished, waiting) = std::sync::mpsc::channel::<()>();
     let notice = std::thread::spawn(move || {
         if waiting.recv_timeout(Duration::from_millis(700)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-            eprintln!("Compiling the app, because its code changed...");
+            eprintln!("Building the app...");
         }
     });
 

@@ -27,10 +27,6 @@ use crate::engine::LogLevel;
 use crate::guard::Mode;
 use crate::session::{Session, SessionOptions};
 
-/// The protocol's version, in the ready line. It changes when a request or response changes
-/// incompatibly.
-pub const PROTOCOL: u32 = 1;
-
 pub(crate) struct Options {
     pub mode: Mode,
     pub timeout: Option<Duration>,
@@ -45,7 +41,7 @@ pub(crate) struct Options {
 struct Request {
     #[serde(default)]
     id: Json,
-    /// `eval` (the default when there's code), `reset`, `ping`, or `quit`.
+    /// `eval` (the default when there's code), `describe`, `reset`, `ping`, or `quit`.
     #[serde(default)]
     op: Option<String>,
     #[serde(default)]
@@ -85,7 +81,7 @@ fn send(line: &Json) {
 }
 
 fn failure(id: &Json, name: &str, message: impl Into<String>) -> Json {
-    json!({ "id": id, "ok": false, "error": { "name": name, "message": message.into(), "stack": null } })
+    json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": false, "error": { "name": name, "message": message.into(), "stack": null } })
 }
 
 pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<u8> {
@@ -113,7 +109,7 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
 
     send(&json!({
         "ready": true,
-        "protocol": PROTOCOL,
+        "v": crate::headless::ENVELOPE,
         "prybox": env!("CARGO_PKG_VERSION"),
         "app": app.config().app.name,
         "environment": options.environment,
@@ -145,9 +141,19 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
         let id = request.id.clone();
         let op = request.op.as_deref().unwrap_or(if request.code.is_some() { "eval" } else { "" });
         match op {
-            "ping" => send(&json!({ "id": id, "ok": true, "result": "pong" })),
+            "describe" => {
+                let evaluation = session.eval("await prybox.describe()").await;
+                let logs = std::mem::take(&mut *logs.lock().unwrap_or_else(PoisonError::into_inner));
+                let mut answer = serde_json::Map::new();
+                answer.insert("id".into(), id);
+                if let Json::Object(fields) = crate::headless::report(&evaluation, &logs, 0) {
+                    answer.extend(fields);
+                }
+                send(&Json::Object(answer));
+            }
+            "ping" => send(&json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": "pong" })),
             "quit" | "exit" => {
-                send(&json!({ "id": id, "ok": true, "result": null }));
+                send(&json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": null }));
                 break;
             }
             // A fresh session: no variables, the schema read again...
@@ -157,7 +163,7 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
                     let included = include(&session, &options.includes).await;
                     logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
                     send(&match included {
-                        Ok(()) => json!({ "id": id, "ok": true, "result": null }),
+                        Ok(()) => json!({ "id": id, "v": crate::headless::ENVELOPE, "ok": true, "result": null }),
                         Err(message) => failure(&id, "Error", message),
                     });
                 }
@@ -208,7 +214,7 @@ pub(crate) async fn run(app: &Application, options: Options) -> laravel::Result<
                 }
                 send(&Json::Object(answer));
             }
-            other => send(&failure(&id, "ProtocolError", format!("unknown op `{other}`: use eval, reset, ping, or quit"))),
+            other => send(&failure(&id, "ProtocolError", format!("unknown op `{other}`: use eval, describe, reset, ping, or quit"))),
         }
     }
     Ok(0)

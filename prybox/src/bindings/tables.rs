@@ -457,7 +457,7 @@ pub(crate) async fn call(state: &State, name: &str, args: Args) -> Result<Json, 
         }
         "table.toSql" => {
             let sql = compiled.builder.to_sql().map_err(laravel_error)?;
-            let bindings: Vec<String> = sql.bindings().iter().map(|value| format!("{value:?}")).collect();
+            let bindings: Vec<Json> = sql.bindings().iter().map(convert::value_json).collect();
             Ok(json!({ "sql": sql.text(), "bindings": bindings }))
         }
 

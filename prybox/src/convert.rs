@@ -98,7 +98,17 @@ fn column_to_json(row: &AnyRow, index: usize) -> laravel::Result<Json> {
         row.try_get::<String>(index).map(Json::String)
     };
 
-    Ok(decoded.unwrap_or_else(|_| fallback(row, index, kind)))
+    let value = decoded.unwrap_or_else(|_| fallback(row, index, kind));
+    // SQLite keeps dates as text; read an instant the way a model shows it, so a row and a
+    // model print the same time the same way...
+    if declared.contains("TIME") || declared.contains("DATE") {
+        if let Json::String(text) = &value {
+            if let Ok(instant) = text.parse::<Timestamp>() {
+                return Ok(Json::String(instant.to_string()));
+            }
+        }
+    }
+    Ok(value)
 }
 
 fn float(value: f64) -> Json {
@@ -154,6 +164,30 @@ fn fallback(row: &AnyRow, index: usize, kind: &str) -> Json {
         return bytes(value);
     }
     Json::String(format!("<unsupported {kind}>"))
+}
+
+/// A bound value as JSON, as `toSql()` shows a query's bindings.
+#[must_use]
+pub fn value_json(value: &Value<'_>) -> Json {
+    match value {
+        Value::Boolean(value) => Json::from(*value),
+        Value::SmallInteger(value) => Json::from(*value),
+        Value::Integer(value) => Json::from(*value),
+        Value::BigInteger(value) => Json::from(*value),
+        Value::UnsignedInteger(value) => Json::from(*value),
+        Value::Real(value) => value.map_or(Json::Null, |n| float(f64::from(n))),
+        Value::Double(value) => value.map_or(Json::Null, float),
+        Value::Text(value) => value.as_ref().map_or(Json::Null, |text| Json::String(text.to_string())),
+        Value::Binary(value) => value.as_ref().map_or(Json::Null, |bytes| self::bytes(bytes.to_vec())),
+        Value::Date(value) => value.map_or(Json::Null, |v| Json::String(v.to_string())),
+        Value::Time(value) => value.map_or(Json::Null, |v| Json::String(v.to_string())),
+        Value::DateTime(value) => value.map_or(Json::Null, |v| Json::String(v.to_string())),
+        Value::Timestamp(value) => value.map_or(Json::Null, |v| Json::String(v.to_string())),
+        Value::Decimal(value) => value.as_ref().map_or(Json::Null, |v| Json::String(v.to_string())),
+        Value::Uuid(value) => value.map_or(Json::Null, |v| Json::String(v.to_string())),
+        Value::Ulid(value) => value.map_or(Json::Null, |v| Json::String(v.to_string())),
+        other => Json::String(format!("{other:?}")),
+    }
 }
 
 /// Bind a JSON value for a raw query, without knowing the column it goes to.
