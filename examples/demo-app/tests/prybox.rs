@@ -1,7 +1,7 @@
 //! prybox's integration tests, run against the demo application and a real SQLite database.
 //!
-//! Each test gets its own application and an isolated copy of the database (`refresh_database`),
-//! so the tests run in parallel. Most tests drive prybox the way an agent or a deploy script
+//! Each test gets its own application and, on SQLite, a database file of its own (see
+//! `app::testing`), so the tests run in parallel. Most tests drive prybox the way an agent or a deploy script
 //! would, through the console command with `-e ... --json`. Others use the `Session` API that the
 //! REPL is built on.
 
@@ -65,17 +65,6 @@ async fn seed(app: &Application) {
     .await;
 }
 
-/// Close the default connection's pools before a test ends, waiting until each connection has
-/// rolled back and closed. `refresh_database` lends each test a numbered copy of the SQLite
-/// database and frees it when the test's application drops, while its connections would still be
-/// closing in the background; the next test to take that copy would find their write lock and
-/// time out at boot.
-async fn close_databases() {
-    if let Ok(connection) = laravel::db::default_connection() {
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), connection.close()).await;
-    }
-}
-
 async fn book_titles(app: &Application) -> Json {
     eval(app, r#"await db.books.orderBy("id").pluck("title")"#).await
 }
@@ -97,7 +86,6 @@ async fn execute_prints_the_last_expression(app: Application) {
     let (code, stdout, _) = pry(&app, &["-e", "let unused = 1"]).await;
     assert_eq!(code, 0);
     assert_eq!(stdout, "", "a statement prints nothing");
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -115,7 +103,6 @@ async fn json_output_has_a_stable_shape(app: Application) {
     assert_eq!(report["logs"][0]["level"], json!("log"));
     assert!(report["logs"][0]["message"].as_str().unwrap().starts_with("working"));
     assert!(report["durationMs"].is_u64());
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -155,7 +142,6 @@ async fn errors_go_to_stdout_as_json_with_an_exit_code(app: Application) {
             .unwrap()
             .contains("/no/such/script.js")
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -163,7 +149,6 @@ async fn syntax_errors_fail_cleanly(app: Application) {
     let (code, report) = pry_json(&app, "const = ;", &[]).await;
     assert_eq!(code, 1);
     assert_eq!(report["error"]["name"], json!("SyntaxError"));
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -178,7 +163,6 @@ async fn top_level_await_returns_values(app: Application) {
         .await,
         json!(30)
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -280,7 +264,6 @@ async fn table_proxies_query_fluently(app: Application) {
         eval(&app, r#"const big = db.books.where("pages", ">", 350); [await big.count(), await big.where("title", "Dune").count()]"#).await,
         json!([2, 1])
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -333,7 +316,6 @@ async fn table_proxies_write_with_timestamps_and_guards(app: Application) {
     let (code, _) = pry_json(&app, "await db.books.delete()", &[]).await;
     assert_eq!(code, 1);
     assert_eq!(eval(&app, "await db.books.updateAll({ pages: 1 })").await, json!(3));
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -354,7 +336,6 @@ async fn unknown_tables_and_columns_get_helpful_errors(app: Application) {
             .unwrap()
             .contains("did you mean `books`")
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -425,7 +406,6 @@ async fn values_are_bound_as_parameters(app: Application) {
         (text.contains('?') || text.contains("$1")) && !text.contains("Dune"),
         "the value is a placeholder: {text}"
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -479,7 +459,6 @@ async fn read_only_refuses_writes_and_nothing_persists(app: Application) {
     let (code, report) = pry_json(&app, "await bookStats()", &["--read-only"]).await;
     assert_eq!(code, 0);
     assert_eq!(report["result"], json!({ "books": 3 }));
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -517,7 +496,6 @@ async fn dry_run_shows_writes_then_rolls_them_back(app: Application) {
     let (code, report) = pry_json(&app, r#"await cache.forget("key")"#, &["--dry-run"]).await;
     assert_eq!(code, 3);
     assert_eq!(report["error"]["name"], json!("DryRunError"));
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -559,7 +537,6 @@ async fn read_only_sessions_roll_back_every_turn(app: Application) {
         session.eval("await db.books.count()").await.result.unwrap(),
         Output::Value(json!(2))
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -584,7 +561,6 @@ async fn timeout_cancels_busy_loops_and_slow_awaits(app: Application) {
     // Fast scripts aren't affected...
     let (code, _) = pry_json(&app, "await sleep(10); 1", &["--timeout", "5"]).await;
     assert_eq!(code, 0);
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -599,7 +575,6 @@ async fn a_timed_out_write_rolls_back(app: Application) {
     .await;
     assert_eq!(code, 124);
     assert_eq!(book_titles(&app).await, before);
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -659,7 +634,6 @@ async fn repl_sessions_keep_variables_across_turns(app: Application) {
     // An error doesn't lose the session's state...
     assert!(session.eval("undefinedVariable.boom").await.result.is_err());
     assert_eq!(value(session.eval("count + 1").await), json!(11));
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -681,7 +655,6 @@ async fn table_renders_rows(app: Application) {
         rendered.contains("Ulysses") && rendered.ends_with("(3 rows)"),
         "{rendered}"
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -717,7 +690,6 @@ async fn one_script_queries_forgets_the_cache_and_dispatches_a_job(app: Applicat
         report,
         json!({ "before": 999, "forgot": true, "after": "missing", "queued": "reindex-book", "jobs": 1, "reindexed": 1 })
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -743,7 +715,6 @@ async fn unknown_jobs_list_the_registered_ones(app: Application) {
         json!(["ReindexBook", "RetitleBook"]),
         "found by prybox::jobs!(), with nothing registered by hand"
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -818,7 +789,6 @@ async fn raw_queries_and_transactions(app: Application) {
         ["SQLite", "PostgreSQL", "MySQL", "MariaDB"].contains(&driver.as_str().unwrap()),
         "{driver}"
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -867,7 +837,6 @@ async fn config_routes_artisan_crypt_and_hash(app: Application) {
         .await,
         json!([true, false])
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -887,7 +856,6 @@ async fn custom_functions_receive_the_app_and_arguments(app: Application) {
         json!(302)
     );
     assert_eq!(eval(&app, "await bookStats()").await, json!({ "books": 3 }));
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -904,7 +872,6 @@ async fn storage_reads_and_writes(app: Application) {
     )
     .await;
     assert_eq!(result, json!(["hi there", true, false]));
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -982,7 +949,6 @@ async fn flags_conflict_sensibly(app: Application) {
     let (code, _, stderr) = pry(&app, &["-e", "1", "--read-only", "--dry-run"]).await;
     assert_ne!(code, 0);
     assert!(stderr.contains("can't be used with"), "{stderr}");
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1045,7 +1011,6 @@ async fn underscore_holds_the_last_result_and_error(app: Application) {
     value(session.eval("_ = 'mine'").await);
     value(session.eval("1 + 1").await);
     assert_eq!(value(session.eval("_").await), json!("mine"));
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1059,7 +1024,6 @@ async fn timeit_measures_functions(app: Application) {
 
     let slow = eval(&app, "(await timeit(() => sleep(20))).avgMs").await;
     assert!(slow.as_f64().unwrap() >= 19.0, "{slow}");
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1097,7 +1061,6 @@ async fn user_variables_leave_out_prybox_globals(app: Application) {
             ("double".into(), "function".into())
         ]
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1115,7 +1078,6 @@ async fn included_files_run_first(app: Application) {
         report["error"]["message"].as_str().unwrap().contains("broken.js"),
         "{report}"
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1187,7 +1149,6 @@ async fn model_creates_hash_passwords_and_hide_them(app: Application) {
     assert_eq!(code, 1);
     let (code, _) = pry_json(&app, r#"await User.pluck("password")"#, &[]).await;
     assert_eq!(code, 1, "a model query won't show a secret column");
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1221,7 +1182,6 @@ async fn model_writes_run_hooks(app: Application) {
         eval(&app, r#"await Book.where("title", "Spaced Out").delete()"#).await,
         json!(1)
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1256,7 +1216,6 @@ async fn model_queries_load_relations(app: Application) {
             .contains("Its relations: books"),
         "{report}"
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1306,7 +1265,6 @@ async fn model_queries_filter_count_and_update(app: Application) {
         report["error"]["message"].as_str().unwrap().contains("Book.title"),
         "{report}"
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1340,7 +1298,6 @@ async fn model_writes_follow_read_only_and_dry_run(app: Application) {
         json!(1),
         "rolled back"
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1381,7 +1338,6 @@ async fn exposed_functions_take_typed_arguments(app: Application) {
     );
     let (code, _) = pry_json(&app, "await bookSummary(999999)", &[]).await;
     assert_eq!(code, 1, "the function's own error comes through");
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1392,7 +1348,6 @@ async fn exposed_functions_respect_read_only(app: Application) {
     assert_eq!(code, 3, "an exposed function is a write unless marked read_only");
     let (code, report) = pry_json(&app, &format!("(await bookSummary({id})).title"), &["--read-only"]).await;
     assert_eq!(code, 0, "{report}");
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1443,7 +1398,6 @@ async fn exposed_services_resolve_from_the_container(app: Application) {
     let lend = session.functions().iter().find(|f| f.name == "Library.lend").unwrap();
     assert_eq!(lend.params, [("book_id".to_owned(), "i64".to_owned())]);
     assert!(!lend.read_only && lend.doc.contains("Lend a book"));
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1533,7 +1487,6 @@ async fn services_macro_finds_container_services(app: Application) {
         ]
     );
     assert!(search.doc.contains("Titles containing"));
-    close_databases().await;
 }
 
 #[laravel::test]
@@ -1570,7 +1523,6 @@ async fn sessions_list_functions_and_models(app: Application) {
 
     let models: Vec<String> = session.models().into_iter().map(|(name, _, _)| name).collect();
     assert_eq!(models, ["Book", "Event", "User"]);
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1602,7 +1554,6 @@ async fn a_panic_in_app_code_is_a_catchable_error(app: Application) {
         .await,
         json!("PanicError")
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1626,7 +1577,6 @@ async fn a_panic_doesnt_end_the_session(app: Application) {
         Output::Value(json!(42)),
         "variables survive the panic"
     );
-    close_databases().await;
 }
 
 #[laravel::test]
@@ -1711,7 +1661,6 @@ async fn factories_create_through_the_model(app: Application) {
         json!("Spaces"),
         "the model's creating hook runs for factory rows too"
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1742,7 +1691,6 @@ async fn factory_mistakes_create_nothing(app: Application) {
         eval(&app, "(await prybox.models()).find(m => m.name === 'User').factory").await,
         json!(["admin"])
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1753,7 +1701,6 @@ async fn factories_follow_read_only_and_dry_run(app: Application) {
     assert_eq!(code, 0, "{report}");
     assert_eq!(report["result"], json!(2));
     assert_eq!(eval(&app, "await User.count()").await, json!(0), "rolled back");
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1798,7 +1745,6 @@ async fn jobs_take_model_fields_as_keys(app: Application) {
         eval(&app, "await db.scalar('select count(*) from jobs')").await,
         json!(1)
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1823,7 +1769,6 @@ async fn discovered_jobs_follow_read_only_and_dry_run(app: Application) {
         json!(0),
         "the dry run discarded the queued job"
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1894,7 +1839,6 @@ async fn or_where_binds_looser_than_and(app: Application) {
         shown.as_str().unwrap().contains("pages > 1 or (isbn is null)"),
         "{shown}"
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -1953,7 +1897,6 @@ async fn where_has_filters_by_related_rows(app: Application) {
     );
     let (code, _) = pry_json(&app, r#"await db.users.whereHas("books").count()"#, &[]).await;
     assert_eq!(code, 1, "table proxies have no relations");
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -2018,7 +1961,6 @@ async fn model_scopes_are_query_methods(app: Application) {
     let (code, report) = pry_json(&app, "await Book.long().deleteAll()", &["--read-only"]).await;
     assert_eq!(code, 3, "{report}");
     assert_eq!(eval(&app, "await Book.long().count()").await, json!(1));
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -2080,7 +2022,6 @@ async fn named_connections_query_beside_the_default(app: Application) {
     );
     let (code, _) = pry_json(&app, r#"await db.connection("missing").tables()"#, &[]).await;
     assert_eq!(code, 1, "an unknown connection is an error");
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -2143,7 +2084,6 @@ async fn named_connections_follow_the_guards(app: Application) {
         json!(1),
         "a script's transaction on a named connection rolls back"
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -2204,7 +2144,6 @@ async fn records_call_their_models_methods(app: Application) {
             ["byEmail", "model", true]
         ])
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -2252,7 +2191,6 @@ async fn models_pass_as_arguments_by_key_or_record(app: Application) {
             .contains("pass its id or a record"),
         "{report}"
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -2289,7 +2227,6 @@ async fn chunk_by_id_backfills_while_changing_rows(app: Application) {
         json!(0),
         "deleting the page's rows doesn't skip the next page"
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -2324,7 +2261,6 @@ async fn pages_stream_records_and_rows(app: Application) {
     );
     let (code, _) = pry_json(&app, "await Book.chunkById(0, () => {})", &[]).await;
     assert_eq!(code, 1);
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -2374,7 +2310,6 @@ async fn pages_follow_the_guards_and_connections(app: Application) {
         names"#
     );
     assert_eq!(eval(&app, &reporting).await, json!(["a", "b", "b", "a"]));
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -2422,7 +2357,6 @@ async fn requests_reach_the_apps_routes_in_process(app: Application) {
     );
     let (code, _) = pry_json(&app, r#"await app.request("BREW", "/api/books")"#, &[]).await;
     assert_eq!(code, 0, "an unusual method still reaches the router");
-    close_databases().await;
 }
 
 /// An application on a database file of its own, migrated, without the test transaction that
@@ -2564,7 +2498,6 @@ async fn events_dispatch_by_name_to_their_listeners(app: Application) {
     )
     .await;
     assert_eq!(code, 3);
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -2638,7 +2571,6 @@ async fn notifications_send_or_queue_by_name(app: Application) {
         eval(&app, r#"await db.scalar("select count(*) from jobs")"#).await,
         json!(1)
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -2723,7 +2655,6 @@ async fn table_queries_join_and_group(app: Application) {
             "{script}: {report}"
         );
     }
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -2750,7 +2681,6 @@ async fn model_queries_count_relations(app: Application) {
             .contains("no relation `posts`"),
         "{report}"
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -2809,7 +2739,6 @@ async fn config_shows_every_section_without_secrets(app: Application) {
             .contains("It has: provider, api_key"),
         "{report}"
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -2944,7 +2873,6 @@ async fn databases_enforce_the_session_modes(app: Application) {
             json!(1)
         );
     }
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -2988,7 +2916,6 @@ async fn evaluations_own_the_work_they_start(app: Application) {
         let (code, report) = pry_json(&app, &race, &["--read-only"]).await;
         assert_eq!((code, report["result"].clone()), (0, json!("gave up")), "{report}");
     }
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3082,7 +3009,6 @@ async fn sessions_keep_their_transactions(app: Application) {
             "the DDL rolled back"
         );
     }
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3110,7 +3036,6 @@ async fn large_integers_stay_exact(app: Application) {
     )
     .await;
     assert_eq!(code, 0, "{report}");
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3146,7 +3071,6 @@ async fn json_output_caps_long_lists(app: Application) {
     )
     .await;
     assert_eq!(report["result"].as_array().unwrap().len(), 250, "0 shows everything");
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3180,7 +3104,6 @@ async fn sessions_read_table_details_as_scripts_use_them(app: Application) {
 
     session.load_schema().await;
     assert!(session.schema().tables.iter().all(|table| table.loaded));
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3235,7 +3158,6 @@ async fn dry_runs_record_what_would_leave_the_building(app: Application) {
     )
     .await;
     assert_eq!(code, 3);
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -3658,7 +3580,6 @@ async fn describe_shows_the_whole_app_in_one_call(app: Application) {
     let report: Json = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(report["result"]["models"], described["models"]);
     assert!(report.get("truncated").is_none());
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3681,7 +3602,6 @@ async fn scripts_read_one_consistent_shape(app: Application) {
         json!({ "__proto__": { "x": 1 }, "a": 2 }),
         "every key survives, `__proto__` too"
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3749,7 +3669,6 @@ async fn discover_leaves_out_what_the_build_cant_reach(app: Application) {
         report["error"]["message"].as_str().unwrap().contains("isn't `Send`"),
         "{report}"
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3780,7 +3699,6 @@ async fn tables_live_on_db_and_models_are_the_only_capitalized_globals(app: Appl
         ]),
         "db.books is the raw table, User the model; db's own methods keep their names"
     );
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -3803,7 +3721,6 @@ async fn an_empty_where_still_needs_a_where(app: Application) {
         );
     }
     assert_eq!(eval(&app, "await db.books.count()").await, json!(3));
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3822,7 +3739,6 @@ async fn raw_table_writes_stay_on_their_connection(app: Application) {
         json!(["signup", "Error", ["signup"]]),
         "the failed insert rolled back on its own connection"
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3881,7 +3797,6 @@ async fn aggregates_read_the_rows_a_query_returns(app: Application) {
     );
     let joined = r#"const seen = []; await db.books.join("users as u", "u.id", "books.user_id").select("books.id", "u.name").chunkById(2, rows => { seen.push(rows.length); }); seen"#;
     assert_eq!(eval(&app, joined).await, json!([2, 1]));
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3898,7 +3813,6 @@ async fn sqlite_dates_compare_as_times(app: Application) {
             (await db.books.min("created_at")).endsWith("Z"),
         ]"#;
     assert_eq!(eval(&app, script).await, json!([1, 1, 3, 3, true]));
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3917,7 +3831,6 @@ async fn secret_columns_stay_secret_whatever_the_case(app: Application) {
             "{script}: {report}"
         );
     }
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3935,7 +3848,6 @@ async fn create_handles_composite_keys_and_new_tables(app: Application) {
         eval(&app, script).await,
         json!([{ "book_id": 1, "tag_id": 2 }, 1, { "body": "hi" }])
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -3949,7 +3861,6 @@ async fn bad_requests_and_arguments_are_type_errors(app: Application) {
         assert_eq!(code, 1, "{script}: {report}");
         assert_eq!(report["error"]["name"], json!("TypeError"), "{script}: {report}");
     }
-    close_databases().await;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -4013,7 +3924,6 @@ async fn scripts_pass_values_as_javascript_means_them(app: Application) {
         report["logs"].to_string().contains("Sam"),
         "one object is one row: {report}"
     );
-    close_databases().await;
 }
 
 #[test]
@@ -4092,7 +4002,6 @@ async fn a_dry_run_schema_change_is_rolled_back_with_its_tables(app: Application
         Output::Value(json!(0)),
         "a new table gets its db.<table>"
     );
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -4111,7 +4020,6 @@ async fn a_result_stands_when_only_unawaited_work_is_cut_short(app: Application)
             "{script}: {report}"
         );
     }
-    close_databases().await;
 }
 
 #[laravel::test(app = app::testing::create)]
@@ -4133,5 +4041,4 @@ async fn sqlite_dates_compare_as_times_in_a_table_read_while_empty(app: Applicat
     let result = session.eval(script).await.result.unwrap();
     // The exact match holds on every driver; the day's range needs the stored format on SQLite...
     assert_eq!(result, Output::Value(json!([1, 1])));
-    close_databases().await;
 }
