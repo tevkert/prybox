@@ -228,10 +228,17 @@ fn install(options: Options) -> Result<(), String> {
                 }
             }
             (None, None) => {
-                let version = options
-                    .version
-                    .clone()
-                    .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+                let own = env!("CARGO_PKG_VERSION");
+                let version = match &options.version {
+                    Some(version) => version.clone(),
+                    None => match cargo_prybox::prybox_series(laravel["req"].as_str().unwrap_or("*"))? {
+                        Some(series) if !own.starts_with(&format!("{series}.")) => {
+                            println!("  - the app uses an older laravel-rust, so it gets prybox {series}");
+                            series.to_owned()
+                        }
+                        _ => own.to_owned(),
+                    },
+                };
                 add.arg(format!("prybox@{version}"));
             }
         }

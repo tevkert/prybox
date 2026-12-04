@@ -1,6 +1,6 @@
 [package]
 name = "prybox"
-version = "0.1.0"
+version = "0.2.0"
 description = "An interactive REPL and production scripting console (QuickJS) for Laravel for Rust applications."
 edition = "2024"
 license = "MIT"
@@ -24,13 +24,13 @@ redis = ["laravel-rust/redis"]
 s3 = ["laravel-rust/s3"]
 
 [dependencies]
-prybox-macros = { path = "../prybox-macros", version = "0.1.0" }
+prybox-macros = { path = "../prybox-macros", version = "0.2.0" }
 inventory = "0.3"
 tracing = "0.1"
-# Tested with every laravel-rust release so far, 0.1.0 through 0.1.4. prybox uses a few
-# laravel-rust internals (see docs/laravel-rust-0.1.4-audit.md), which CI checks against the
-# newest 0.1.x.
-laravel-rust = { version = "0.1", default-features = false }
+# prybox 0.2 is for laravel-rust 0.2 (tested with 0.2.0); apps on laravel-rust 0.1 use prybox 0.1.
+# prybox uses a few laravel-rust internals (see docs/laravel-rust-0.1.4-audit.md), which CI
+# checks against the newest 0.2.x.
+laravel-rust = { version = "0.2", default-features = false }
 rquickjs = { version = "0.15", features = ["futures", "parallel"] }
 reedline = "0.53"
 nu-ansi-term = "0.50"

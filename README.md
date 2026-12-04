@@ -4,7 +4,7 @@ prybox is an interactive REPL and production scripting console for [Laravel for 
 
 ```text
 $ cargo pry
-prybox 0.1.0 · Laravel for Rust 0.1.4 · local · SQLite
+prybox 0.2.0 · Laravel for Rust 0.2.0 · local · SQLite
 > const dune = await Book.where("title", "Dune").first()
 > dune.pages
 412
@@ -229,7 +229,7 @@ For closures or code you cannot annotate, register functions with `.with_fn` or 
 ## Requirements and supported databases
 
 - **Rust:** 1.99 or later
-- **Framework:** `laravel-rust` 0.1 (tested with 0.1.0 through 0.1.4)
+- **Framework:** `laravel-rust` 0.2 (tested with 0.2.0). For `laravel-rust` 0.1, use prybox 0.1 (tested with 0.1.0 through 0.1.6); `cargo prybox install` picks the right one.
 - **Databases:** SQLite (`database-sqlite`), PostgreSQL (`database-postgres`), MySQL and MariaDB (`database-mysql`)
 - **Optional features:** `redis`, `s3`
 

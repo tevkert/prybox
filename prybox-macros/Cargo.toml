@@ -1,6 +1,6 @@
 [package]
 name = "prybox-macros"
-version = "0.1.0"
+version = "0.2.0"
 description = "Procedural macros for prybox: `discover!()` and `#[expose]`. Depend on `prybox` instead."
 edition = "2024"
 license = "MIT"

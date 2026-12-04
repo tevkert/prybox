@@ -17,6 +17,52 @@ pub fn mirrored_features<S: AsRef<str>>(features: &[S]) -> Vec<String> {
         .collect()
 }
 
+/// Each `laravel-rust` series prybox supports, with the prybox series built on it. A build has one
+/// `laravel-rust`, so an app needs the prybox made for its series.
+pub const SERIES: &[(&str, &str)] = &[("0.1", "0.1"), ("0.2", "0.2")];
+
+/// The series a version requirement such as `^0.1.4`, `0.2`, or `=0.2.0` picks: `0.1` for a 0.x
+/// requirement, `1` for 1.x. `None` when the requirement has no single lowest version, such as
+/// `*` or `>=0.1, <0.3`.
+#[must_use]
+pub fn requirement_series(requirement: &str) -> Option<String> {
+    let requirement = requirement.trim();
+    if requirement.contains(',') {
+        return None;
+    }
+    let version = requirement
+        .strip_prefix(['^', '=', '~'])
+        .unwrap_or(requirement)
+        .trim_start();
+    let mut parts = version.split('.');
+    let major: u64 = parts.next()?.parse().ok()?;
+    if major > 0 {
+        return Some(major.to_string());
+    }
+    let minor: u64 = parts.next()?.parse().ok()?;
+    Some(format!("0.{minor}"))
+}
+
+/// The prybox series for an app whose `laravel-rust` requirement is `requirement`: `Ok(None)`
+/// when the requirement doesn't name a series, and an error for a series prybox doesn't support.
+pub fn prybox_series(requirement: &str) -> Result<Option<&'static str>, String> {
+    let Some(series) = requirement_series(requirement) else {
+        return Ok(None);
+    };
+    SERIES
+        .iter()
+        .find(|(laravel, _)| *laravel == series)
+        .map(|(_, prybox)| Some(*prybox))
+        .ok_or_else(|| {
+            let supported: Vec<&str> = SERIES.iter().map(|(laravel, _)| *laravel).collect();
+            format!(
+                "the app uses laravel-rust {series}, and this cargo-prybox knows prybox for laravel-rust {} only; \
+                 update it with `cargo install cargo-prybox`, or pick a prybox with --version",
+                supported.join(" and ")
+            )
+        })
+}
+
 /// The mirrored features each of the app's own `[features]` enables on laravel-rust, as
 /// `(app feature, mirrored feature)`, when that app feature doesn't enable it on prybox too.
 /// `laravel` is the dependency's name in the manifest, which a rename may change.
@@ -503,7 +549,7 @@ mod tests {
     fn adds_a_call_to_a_fresh_application() {
         let source = r#"pub fn configure() -> ApplicationBuilder {
     Application::configure()
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_routing(|routing, _| {
             routing.web(routes::web);
         })
@@ -516,7 +562,7 @@ mod tests {
         .with_providers(|providers| {
             providers.add(prybox::Prybox::provider());
         })
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_routing(|routing, _| {
             routing.web(routes::web);
         })
@@ -587,6 +633,26 @@ mod tests {
     }
 
     #[test]
+    fn picks_the_prybox_made_for_the_apps_laravel_rust() {
+        assert_eq!(requirement_series("^0.1"), Some("0.1".into()));
+        assert_eq!(requirement_series("^0.2.0"), Some("0.2".into()));
+        assert_eq!(requirement_series("= 0.1.4"), Some("0.1".into()));
+        assert_eq!(requirement_series("~0.2"), Some("0.2".into()));
+        assert_eq!(requirement_series("^1.3"), Some("1".into()));
+        assert_eq!(requirement_series("*"), None);
+        assert_eq!(requirement_series(">=0.1, <0.3"), None);
+        assert_eq!(requirement_series("^0"), None);
+
+        assert_eq!(prybox_series("^0.1"), Ok(Some("0.1")));
+        assert_eq!(prybox_series("^0.2"), Ok(Some("0.2")));
+        assert_eq!(prybox_series("*"), Ok(None));
+        assert!(prybox_series("^0.9").unwrap_err().contains("laravel-rust 0.9"));
+        // This helper's own version is one of the series it installs...
+        let own = env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0;
+        assert!(SERIES.iter().any(|(_, prybox)| *prybox == own), "{own}");
+    }
+
+    #[test]
     fn reads_past_non_ascii_source() {
         let edited = edited("fn café() {} // naïve\nfn setup() { Application::configure(); }");
         assert!(
@@ -598,7 +664,7 @@ mod tests {
     #[test]
     fn adds_to_an_existing_providers_block() {
         let source = r#"    Application::configure()
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_providers(|providers| {
             providers.add(example_package::InspireServiceProvider);
         })
@@ -606,7 +672,7 @@ mod tests {
         assert_eq!(
             edited(source),
             r#"    Application::configure()
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_providers(|providers| {
             providers.add(prybox::Prybox::provider());
             providers.add(example_package::InspireServiceProvider);

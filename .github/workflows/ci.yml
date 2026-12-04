@@ -3,7 +3,7 @@ name: CI
 on:
   push:
   pull_request:
-  # Weekly, so a new laravel-rust 0.1.x release that breaks prybox shows up without a push.
+  # Weekly, so a new laravel-rust 0.2.x release that breaks prybox shows up without a push.
   schedule:
     - cron: "0 6 * * 1"
 
@@ -27,7 +27,7 @@ jobs:
       - name: Integration tests (SQLite)
         if: runner.os != 'Windows'
         run: cargo test -p demo-app --test prybox
-      # laravel-rust 0.1.4's test databases (`refresh_database`) build a SQLite URL that sqlx can't
+      # laravel-rust's test databases (`refresh_database`) build a SQLite URL that sqlx can't
       # parse on Windows, so the demo app's integration tests can't run there yet.
 
   format:
@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The oldest 0.1.x prybox supports, and the newest one published.
+        # The oldest 0.2.x prybox supports, and the newest one published.
         version: [oldest, newest]
     steps:
       - uses: actions/checkout@v4
@@ -57,7 +57,7 @@ jobs:
       - name: Use laravel-rust ${{ matrix.version }}
         run: |
           if [ "${{ matrix.version }}" = oldest ]; then
-            cargo update -p laravel-rust --precise 0.1.0
+            cargo update -p laravel-rust --precise 0.2.0
           else
             cargo update -p laravel-rust
           fi

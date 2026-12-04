@@ -2,7 +2,7 @@
 
 Every prybox binding is built on the `laravel-rust` APIs below. They were read from the installed `laravel-rust` 0.1.4 sources (`laravel-rust-*-0.1.4` in `~/.cargo/registry`) and checked against prybox's code. Nothing here is guessed.
 
-Most of them are public, documented APIs. A few are internals or APIs whose output isn't a stable contract. prybox depends on `laravel-rust` 0.1 and was tested with every release so far, 0.1.0 through 0.1.4; CI checks it against the newest 0.1.x, so a release that changes one of these internals is caught early.
+Most of them are public, documented APIs. A few are internals or APIs whose output isn't a stable contract. prybox 0.1 depends on `laravel-rust` 0.1 and was tested with 0.1.0 through 0.1.6. prybox 0.2 depends on `laravel-rust` 0.2; none of the APIs below changed in 0.1.5, 0.1.6, or 0.2.0 in a way that affects prybox. CI checks prybox against the newest 0.2.x, so a release that changes one of these internals is caught early.
 
 ## Internals and non-stable APIs
 

@@ -2,6 +2,13 @@
 
 All notable changes to prybox are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and prybox uses [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - Unreleased
+
+### Changed
+
+- prybox now depends on `laravel-rust` 0.2. Apps still on `laravel-rust` 0.1 keep using prybox 0.1, which works with 0.1.0 through 0.1.6.
+- `cargo prybox install` adds the prybox made for the app's `laravel-rust`: prybox 0.1 for `laravel-rust` 0.1, prybox 0.2 for 0.2. It stops with a message for a `laravel-rust` series it doesn't know.
+
 ## [0.1.0] - 2026-12-03
 
 The first release.
@@ -36,4 +43,5 @@ The first release.
   - writes an agent skill.
 - **Supported databases:** SQLite, PostgreSQL, MySQL, and MariaDB, on `laravel-rust` 0.1 (tested with 0.1.0 through 0.1.4).
 
+[0.2.0]: https://github.com/tevkert/prybox/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/tevkert/prybox/releases/tag/v0.1.0

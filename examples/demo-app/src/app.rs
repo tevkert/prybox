@@ -5,10 +5,12 @@ use laravel::foundation::ApplicationBuilder;
 use prybox::{Prybox, PryboxBuilder};
 use serde_json::json;
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 /// The application, as `main` and the tests build it.
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_routing(|routing, _config| {
             routing.api(crate::http::api);
         })
