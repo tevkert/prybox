@@ -2,7 +2,7 @@
 
 All notable changes to prybox are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and prybox uses [Semantic Versioning](https://semver.org/).
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-04
 
 ### Changed
 
@@ -43,5 +43,5 @@ The first release.
   - writes an agent skill.
 - **Supported databases:** SQLite, PostgreSQL, MySQL, and MariaDB, on `laravel-rust` 0.1 (tested with 0.1.0 through 0.1.4).
 
-[0.2.0]: https://github.com/tevkert/prybox/compare/v0.1.0...HEAD
+[0.2.0]: https://github.com/tevkert/prybox/releases/tag/v0.2.0
 [0.1.0]: https://github.com/tevkert/prybox/releases/tag/v0.1.0
