@@ -6,7 +6,7 @@ prybox is an interactive REPL and production scripting console for [Laravel for 
 
 ```text
 $ cargo pry
-prybox 0.2.0 · Laravel for Rust 0.2.0 · local · SQLite
+prybox 0.2.1 · Laravel for Rust 0.2.0 · local · SQLite
 > const dune = await Book.where("title", "Dune").first()
 > dune.pages
 412
@@ -51,7 +51,7 @@ If you prefer to wire prybox up yourself, make the same three changes:
 
    ```toml
    [dependencies]
-   prybox = { version = "0.1", features = ["database-sqlite"] }
+   prybox = { version = "0.2", features = ["database-sqlite"] }
    ```
 
 2. Register the service provider in `src/app.rs` (or use `Prybox::configure()....build()` to customize it; see [Configuration](docs/production.md#configuration)):
@@ -140,7 +140,7 @@ With `--json`, stdout always contains one JSON object (`ok: true` with `result`,
 When an agent or tool runs several scripts in a row, `--serve` keeps a single session open over newline-delimited JSON so the app boots once and variables carry over:
 
 ```text
-← {"ready":true,"v":1,"prybox":"0.1.0","app":"prybox demo","environment":"local","mode":"read-only"}
+← {"ready":true,"v":1,"prybox":"0.2.1","app":"prybox demo","environment":"local","mode":"read-only"}
 → {"id":1,"code":"const sam = await User.where(\"email\", \"sam@example.com\").first()"}
 ← {"id":1,"v":1,"ok":true,"result":null,"logs":[],"mode":"read-only","durationMs":2}
 → {"id":2,"code":"await Book.where(\"user_id\", sam.id).count()","timeout":10}

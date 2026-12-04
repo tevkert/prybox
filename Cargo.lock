@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-prybox"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
 ]
@@ -3425,7 +3425,7 @@ dependencies = [
 
 [[package]]
 name = "prybox"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "comfy-table",
  "futures-util",
@@ -3444,7 +3444,7 @@ dependencies = [
 
 [[package]]
 name = "prybox-macros"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "proc-macro2",
  "quote",

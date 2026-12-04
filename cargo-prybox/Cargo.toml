@@ -1,6 +1,6 @@
 [package]
 name = "cargo-prybox"
-version = "0.2.0"
+version = "0.2.1"
 description = "`cargo prybox install` adds the prybox console to a Laravel for Rust app; `cargo pry` opens it."
 edition = "2024"
 license = "MIT"

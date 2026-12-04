@@ -98,7 +98,7 @@ ssh prod 'cd /app && DATABASE_URL="$READONLY_DATABASE_URL" ./app pry --serve'   
 A tool that gives an agent production access should run prybox as [a read-only database user](production.md#a-read-only-database-user): then the database refuses writes too, not only prybox.
 
 ```text
-← {"ready":true,"v":1,"prybox":"0.1.0","app":"shop","environment":"production","mode":"read-only"}
+← {"ready":true,"v":1,"prybox":"0.2.1","app":"shop","environment":"production","mode":"read-only"}
 → {"id":1,"code":"const ann = await User.where(\"email\", \"ann@example.com\").first()"}
 ← {"id":1,"v":1,"ok":true,"result":null,"logs":[],"mode":"read-only","durationMs":4}
 → {"id":2,"code":"await Order.where(\"user_id\", ann.id).count()","timeout":10}

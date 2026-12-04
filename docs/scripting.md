@@ -303,7 +303,7 @@ await prybox.models()   prybox.functions()   prybox.tables()   prybox.mode()
 
 ```text
 $ cargo pry
-prybox 0.2.0 · Laravel for Rust 0.2.0 · local · SQLite
+prybox 0.2.1 · Laravel for Rust 0.2.0 · local · SQLite
 > const dune = await Book.where("title", "Dune").first()
 > dune.pages
 412
