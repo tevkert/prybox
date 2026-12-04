@@ -21,7 +21,7 @@ export OTEL_SDK_DISABLED=true HOME="$prybox_demo_dir/home"
 
 (
   cd examples/demo-app &&
-    "$prybox_demo_app" migrate >/dev/null &&
+    "$prybox_demo_app" migrate >/dev/null 2>&1 &&
     "$prybox_demo_app" pry -e '
       const sam = await User.factory().create({ name: "Sam Carter", email: "sam@example.com" });
       const mia = await User.factory().create({ name: "Mia Lopez", email: "mia@example.com" });
