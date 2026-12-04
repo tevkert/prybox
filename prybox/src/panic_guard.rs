@@ -90,6 +90,14 @@ impl Future for Guarded {
     }
 }
 
+/// Run `check`, which panics to say no, as a test assertion does, and report whether it passed.
+/// Inside a guarded call the panic stays quiet, and its location isn't kept.
+pub(crate) fn passes(check: impl FnOnce()) -> bool {
+    let passed = std::panic::catch_unwind(AssertUnwindSafe(check)).is_ok();
+    LOCATION.with(|slot| slot.borrow_mut().take());
+    passed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,12 +126,4 @@ mod tests {
             Json::from(1)
         );
     }
-}
-
-/// Run `check`, which panics to say no, as a test assertion does, and report whether it passed.
-/// Inside a guarded call the panic stays quiet, and its location isn't kept.
-pub(crate) fn passes(check: impl FnOnce()) -> bool {
-    let passed = std::panic::catch_unwind(AssertUnwindSafe(check)).is_ok();
-    LOCATION.with(|slot| slot.borrow_mut().take());
-    passed
 }

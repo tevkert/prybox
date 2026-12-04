@@ -225,7 +225,7 @@ fn config_value(state: &State, key: Option<&str>) -> Result<Json, HostError> {
     }
 
     for section in crate::events::config_sections() {
-        if let Some(debug) = (section.read)(&config) {
+        if let Some(debug) = (section.read)(config) {
             // The app's own section hides secrets by its fields' names, so one prybox can't read
             // field by field is hidden whole rather than shown as written...
             let json = match crate::debug_json::parse(&debug) {
@@ -241,7 +241,7 @@ fn config_value(state: &State, key: Option<&str>) -> Result<Json, HostError> {
         }
     }
     for (name, value) in &state.config.config_values {
-        insert_path(&mut tree, name, value(&config));
+        insert_path(&mut tree, name, value(config));
     }
 
     let Some(key) = key else { return Ok(Json::Object(tree)) };
@@ -427,22 +427,6 @@ async fn http(mode: guard::Mode, args: Args) -> Result<Json, HostError> {
     }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::split_command_line;
-
-    #[test]
-    fn splits_like_a_shell() {
-        assert_eq!(split_command_line("route:list").unwrap(), ["route:list"]);
-        assert_eq!(
-            split_command_line("greet 'Sam Rivera' --loud").unwrap(),
-            ["greet", "Sam Rivera", "--loud"]
-        );
-        assert_eq!(split_command_line(r#"a "b \"c\"" ''"#).unwrap(), ["a", "b \"c\"", ""]);
-        assert!(split_command_line("a 'b").is_err());
-    }
-}
-
 /// Each model, as `prybox.models()` shows it.
 fn models_json(state: &State) -> Json {
     #[cfg(feature = "database")]
@@ -539,3 +523,19 @@ const API_SUMMARY: &[&str] = &[
     "Requests: app.get(uri, { as: user }), app.post(uri, json, { as })",
     "Other: config(key), cache.get/put/forget, storage.get/put, http.get/post, artisan(command), crypt, hash",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::split_command_line;
+
+    #[test]
+    fn splits_like_a_shell() {
+        assert_eq!(split_command_line("route:list").unwrap(), ["route:list"]);
+        assert_eq!(
+            split_command_line("greet 'Sam Rivera' --loud").unwrap(),
+            ["greet", "Sam Rivera", "--loud"]
+        );
+        assert_eq!(split_command_line(r#"a "b \"c\"" ''"#).unwrap(), ["a", "b \"c\"", ""]);
+        assert!(split_command_line("a 'b").is_err());
+    }
+}

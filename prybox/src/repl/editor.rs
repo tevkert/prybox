@@ -556,22 +556,20 @@ fn query_table<'a>(data: &'a CompletionData, before: &str) -> Option<&'a TableIn
             let after_db = index >= 2
                 && &before[tokens[index - 1].start..tokens[index - 1].end] == "."
                 && &before[tokens[index - 2].start..tokens[index - 2].end] == "db";
-            if after_db {
-                if let Some(table) = data.tables.iter().find(|table| table.name == text) {
-                    found = Some(table);
-                }
+            if after_db && let Some(table) = data.tables.iter().find(|table| table.name == text) {
+                found = Some(table);
             }
-            if let Some((_, table_name)) = data.models.iter().find(|(model, _)| model == text) {
-                if let Some(table) = data.tables.iter().find(|table| &table.name == table_name) {
-                    found = Some(table);
-                }
+            if let Some((_, table_name)) = data.models.iter().find(|(model, _)| model == text)
+                && let Some(table) = data.tables.iter().find(|table| &table.name == table_name)
+            {
+                found = Some(table);
             }
-            if text == "table" {
-                if let Some(string) = tokens.get(index + 2).filter(|t| t.kind == TokenKind::String) {
-                    let name = before[string.start..string.end].trim_matches(|c| c == '"' || c == '\'' || c == '`');
-                    if let Some(table) = data.tables.iter().find(|table| table.name == name) {
-                        found = Some(table);
-                    }
+            if text == "table"
+                && let Some(string) = tokens.get(index + 2).filter(|t| t.kind == TokenKind::String)
+            {
+                let name = before[string.start..string.end].trim_matches(|c| c == '"' || c == '\'' || c == '`');
+                if let Some(table) = data.tables.iter().find(|table| table.name == name) {
+                    found = Some(table);
                 }
             }
         }

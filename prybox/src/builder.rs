@@ -33,7 +33,6 @@ pub struct Prybox;
 
 impl Prybox {
     /// Start configuring prybox. Call [`PryboxBuilder::build`] to get the service provider.
-    #[must_use]
     pub fn configure() -> PryboxBuilder {
         PryboxBuilder {
             config: PryboxConfig::default(),

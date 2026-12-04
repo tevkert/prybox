@@ -796,18 +796,18 @@ impl Session {
         }
         let (result, abandoned_transactions, effects) = guard::scope(mode, Arc::clone(&self.state.covered), async {
             #[cfg(feature = "database")]
-            if mode.rolls_back() {
-                if let Err(error) = self.begin_session_transaction(source).await {
-                    return (
-                        Err(EvalError::Thrown {
-                            name: "DatabaseError".into(),
-                            message: error,
-                            stack: None,
-                        }),
-                        0,
-                        None,
-                    );
-                }
+            if mode.rolls_back()
+                && let Err(error) = self.begin_session_transaction(source).await
+            {
+                return (
+                    Err(EvalError::Thrown {
+                        name: "DatabaseError".into(),
+                        message: error,
+                        stack: None,
+                    }),
+                    0,
+                    None,
+                );
             }
 
             // A dry run records what would leave the building instead of sending it...
@@ -823,13 +823,12 @@ impl Session {
                 .state
                 .schema_changed
                 .swap(false, std::sync::atomic::Ordering::SeqCst)
+                && let Err(error) = self.reload_schema().await
             {
-                if let Err(error) = self.reload_schema().await {
-                    (self.state.log_sink)(
-                        LogLevel::Warn,
-                        format!("prybox couldn't read the schema again: {error:#}"),
-                    );
-                }
+                (self.state.log_sink)(
+                    LogLevel::Warn,
+                    format!("prybox couldn't read the schema again: {error:#}"),
+                );
             }
             (result, abandoned, recorder.map(crate::effects::Recorder::finish))
         })

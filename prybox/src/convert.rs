@@ -72,10 +72,10 @@ pub(crate) fn column_to_json(row: &AnyRow, index: usize) -> laravel::Result<Json
 
     // SQLite reports the stored value's class (INTEGER, REAL, TEXT, BLOB), so a column declared
     // BOOLEAN reads back as 0 or 1; the declared type makes it a boolean again...
-    if declared.contains("BOOL") || value_type.contains("BOOL") {
-        if let Ok(value) = row.try_get::<bool>(index) {
-            return Ok(Json::Bool(value));
-        }
+    if (declared.contains("BOOL") || value_type.contains("BOOL"))
+        && let Ok(value) = row.try_get::<bool>(index)
+    {
+        return Ok(Json::Bool(value));
     }
 
     let kind = value_type.as_str();
@@ -114,12 +114,11 @@ pub(crate) fn column_to_json(row: &AnyRow, index: usize) -> laravel::Result<Json
     let value = decoded.unwrap_or_else(|| fallback(row, index, kind));
     // SQLite keeps dates as text; read an instant the way a model shows it, so a row and a
     // model print the same time the same way...
-    if declared.contains("TIME") || declared.contains("DATE") {
-        if let Json::String(text) = &value {
-            if let Ok(instant) = text.parse::<Timestamp>() {
-                return Ok(Json::String(instant.to_string()));
-            }
-        }
+    if (declared.contains("TIME") || declared.contains("DATE"))
+        && let Json::String(text) = &value
+        && let Ok(instant) = text.parse::<Timestamp>()
+    {
+        return Ok(Json::String(instant.to_string()));
     }
     Ok(value)
 }
@@ -354,7 +353,7 @@ fn parse_for_postgres(text: &str, kind: &str) -> Value<'static> {
     let parsed = if kind == "UUID" {
         Uuid::parse_str(text).ok().map(|uuid| Value::Uuid(Some(uuid)))
     } else if kind.starts_with("JSON") {
-        Some(serde_json::from_str::<Json>(text).map_or_else(|_| Value::json(text), |json| Value::json(json)))
+        Some(serde_json::from_str::<Json>(text).map_or_else(|_| Value::json(text), Value::json))
     } else if is_decimal(kind) {
         Decimal::from_str(text)
             .ok()

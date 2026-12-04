@@ -31,14 +31,16 @@ jobs:
       # parse on Windows, so the demo app's integration tests can't run there yet.
 
   format:
-    name: Formatting
+    name: Formatting and lints
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
 
   laravel-rust:
     name: laravel-rust ${{ matrix.version }}

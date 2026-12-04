@@ -874,12 +874,10 @@ fn values(compiled: &Compiled, row: &serde_json::Map<String, Json>, inserting: b
         check_column(compiled.table.as_ref(), column)?;
         values = values.set(column, compiled.bind(column, value));
     }
-    if inserting {
-        if let Some(table) = &compiled.table {
-            for stamp in ["created_at", "updated_at"] {
-                if table.column(stamp).is_some_and(is_timestamp) && !row.contains_key(stamp) {
-                    values = values.set(stamp, db::Value::Timestamp(Some(laravel::now().timestamp())));
-                }
+    if inserting && let Some(table) = &compiled.table {
+        for stamp in ["created_at", "updated_at"] {
+            if table.column(stamp).is_some_and(is_timestamp) && !row.contains_key(stamp) {
+                values = values.set(stamp, db::Value::Timestamp(Some(laravel::now().timestamp())));
             }
         }
     }
@@ -1113,7 +1111,7 @@ pub(crate) fn compile(
         for column in &spec.groups {
             columns.check(column)?;
         }
-        compiled.builder = compiled.builder.group_by(spec.groups.iter().map(|column| col(column)));
+        compiled.builder = compiled.builder.group_by(spec.groups.iter().map(col));
     }
     if !spec.havings.is_empty() {
         // `having("books", ..)` on a selected name means the selection itself: PostgreSQL, unlike
@@ -1129,10 +1127,10 @@ pub(crate) fn compile(
                         return aggregate(function, column).map(Some);
                     }
                     Selected::Column(column) => {
-                        if let (column, Some(alias)) = split_alias(column) {
-                            if alias == name {
-                                return Ok(Some(col(column)));
-                            }
+                        if let (column, Some(alias)) = split_alias(column)
+                            && alias == name
+                        {
+                            return Ok(Some(col(column)));
                         }
                     }
                     _ => {}
@@ -1431,20 +1429,6 @@ fn distance(a: &str, b: &str) -> usize {
     previous[b.len()]
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn suggests_close_names() {
-        assert_eq!(
-            suggest("titel", ["id", "title", "author_id"].into_iter()),
-            ", did you mean `title`?"
-        );
-        assert_eq!(suggest("zzz", ["id", "title"].into_iter()), "");
-    }
-}
-
 /// A raw row as JSON, so the query builder's own `chunk` and `chunk_by_id` can page a table.
 struct JsonRow(Json);
 
@@ -1465,4 +1449,18 @@ pub(crate) fn pages(compiled: Compiled, paging: crate::models::Paging, size: u64
         Paging::IdDesc => compiled.builder.chunk_by_id::<JsonRow>(size, col(&key).desc()),
     };
     Box::pin(rows.map_ok(|rows| rows.into_iter().map(|JsonRow(row)| row).collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggests_close_names() {
+        assert_eq!(
+            suggest("titel", ["id", "title", "author_id"].into_iter()),
+            ", did you mean `title`?"
+        );
+        assert_eq!(suggest("zzz", ["id", "title"].into_iter()), "");
+    }
 }

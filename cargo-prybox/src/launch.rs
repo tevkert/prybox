@@ -45,7 +45,6 @@ struct Options {
 }
 
 /// Run `cargo pry` with the arguments after the program name.
-#[must_use]
 pub fn main(args: Vec<String>) -> ExitCode {
     match parse(args).and_then(run) {
         Ok(code) => code,
@@ -159,14 +158,13 @@ fn package_name_in(manifest: &str) -> Option<String> {
     for line in manifest.lines().map(str::trim) {
         if line.starts_with('[') {
             in_package = line == "[package]";
-        } else if in_package {
-            if let Some(value) = line
+        } else if in_package
+            && let Some(value) = line
                 .strip_prefix("name")
                 .map(str::trim_start)
                 .and_then(|rest| rest.strip_prefix('='))
-            {
-                return Some(value.trim().trim_matches('"').to_owned());
-            }
+        {
+            return Some(value.trim().trim_matches('"').to_owned());
         }
     }
     None

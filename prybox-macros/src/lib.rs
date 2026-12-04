@@ -104,7 +104,7 @@ fn generate_models(scan: &Scan) -> TokenStream2 {
             relations,
         } = model;
         let (factories, states, scopes) = (&scan.factories, &scan.states, &scan.scopes);
-        let methods = match model_methods(&scan, model, &model_names) {
+        let methods = match model_methods(scan, model, &model_names) {
             Ok(methods) => methods,
             Err(error) => {
                 match &mut errors {
@@ -710,16 +710,14 @@ fn scope_kind(method: &syn::ImplItemFn, owner: &str) -> Option<bool> {
 /// The file a `mod name;` declaration loads: its `#[path]`, `name.rs`, or `name/mod.rs`.
 fn module_file(attrs: &[Attribute], directory: &Path, ident: &Ident) -> Option<PathBuf> {
     for attr in attrs {
-        if attr.path().is_ident("path") {
-            if let syn::Meta::NameValue(meta) = &attr.meta {
-                if let syn::Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Str(path),
-                    ..
-                }) = &meta.value
-                {
-                    return Some(directory.join(path.value()));
-                }
-            }
+        if attr.path().is_ident("path")
+            && let syn::Meta::NameValue(meta) = &attr.meta
+            && let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(path),
+                ..
+            }) = &meta.value
+        {
+            return Some(directory.join(path.value()));
         }
     }
     let name = ident.unraw().to_string();
@@ -854,7 +852,7 @@ fn secret(ty: &Type) -> Option<Secret> {
     let last = path.path.segments.last()?.ident.to_string();
     ["PasswordHash", "RememberToken", "Encrypted"]
         .contains(&last.as_str())
-        .then(|| Secret { kind: last, optional })
+        .then_some(Secret { kind: last, optional })
 }
 
 fn option_inner(ty: &Type) -> Option<&Type> {
@@ -1895,10 +1893,10 @@ fn collect_service_items(
                 if item.trait_.is_none() && item.attrs.iter().any(|attr| last_segment_is(attr, "listener")) =>
             {
                 for item in &item.items {
-                    if let syn::ImplItem::Fn(method) = item {
-                        if method.sig.ident == "handle" {
-                            scan.events.extend(listened_event(&method.sig));
-                        }
+                    if let syn::ImplItem::Fn(method) = item
+                        && method.sig.ident == "handle"
+                    {
+                        scan.events.extend(listened_event(&method.sig));
                     }
                 }
             }
@@ -1921,12 +1919,12 @@ fn collect_service_items(
                         }
                         _ => None,
                     });
-                if let (Some(notification), Some(notifiable)) = (simple_type_name(&item.self_ty), notifiable) {
-                    if item.generics.params.is_empty() {
-                        let mut impl_cfgs = cfgs.to_vec();
-                        impl_cfgs.extend(cfg_attributes(&item.attrs));
-                        scan.notifications.push((notification, notifiable, impl_cfgs));
-                    }
+                if let (Some(notification), Some(notifiable)) = (simple_type_name(&item.self_ty), notifiable)
+                    && item.generics.params.is_empty()
+                {
+                    let mut impl_cfgs = cfgs.to_vec();
+                    impl_cfgs.extend(cfg_attributes(&item.attrs));
+                    scan.notifications.push((notification, notifiable, impl_cfgs));
                 }
             }
             // `#[singleton] async fn stripe(..) -> laravel::Result<Stripe>` registers a `Stripe`...
@@ -1937,42 +1935,42 @@ fn collect_service_items(
                     } else {
                         Some(&**ty)
                     };
-                    if let Some(Type::Path(path)) = built {
-                        if let Some(segment) = path.path.segments.last() {
-                            scan.services.push(segment.ident.unraw().to_string());
-                        }
+                    if let Some(Type::Path(path)) = built
+                        && let Some(segment) = path.path.segments.last()
+                    {
+                        scan.services.push(segment.ident.unraw().to_string());
                     }
                 }
             }
             Item::Impl(item) if item.trait_.is_none() && item.generics.params.is_empty() => {
-                if let Type::Path(path) = &*item.self_ty {
-                    if let Some(segment) = path.path.segments.last() {
-                        let mut impl_cfgs = cfgs.to_vec();
-                        impl_cfgs.extend(cfg_attributes(&item.attrs));
-                        if item.attrs.iter().any(|attr| last_segment_is(attr, "job")) {
-                            if let Some(ident) = path.path.get_ident() {
-                                scan.jobs.push((module.to_vec(), ident.clone(), impl_cfgs.clone()));
-                            }
-                        }
-                        let Some(owner_module) = owner_module(&path.path, module, scan.at_crate_root) else {
-                            continue;
-                        };
-                        scan.impls.push(ImplInfo {
-                            owner: segment.ident.unraw().to_string(),
-                            owner_module,
-                            depth,
-                            cfgs: impl_cfgs,
-                            methods: item
-                                .items
-                                .iter()
-                                .filter_map(|item| match item {
-                                    syn::ImplItem::Fn(method) => Some(method.clone()),
-                                    _ => None,
-                                })
-                                .collect(),
-                            explicit: item.attrs.iter().any(is_expose_attribute),
-                        });
+                if let Type::Path(path) = &*item.self_ty
+                    && let Some(segment) = path.path.segments.last()
+                {
+                    let mut impl_cfgs = cfgs.to_vec();
+                    impl_cfgs.extend(cfg_attributes(&item.attrs));
+                    if item.attrs.iter().any(|attr| last_segment_is(attr, "job"))
+                        && let Some(ident) = path.path.get_ident()
+                    {
+                        scan.jobs.push((module.to_vec(), ident.clone(), impl_cfgs.clone()));
                     }
+                    let Some(owner_module) = owner_module(&path.path, module, scan.at_crate_root) else {
+                        continue;
+                    };
+                    scan.impls.push(ImplInfo {
+                        owner: segment.ident.unraw().to_string(),
+                        owner_module,
+                        depth,
+                        cfgs: impl_cfgs,
+                        methods: item
+                            .items
+                            .iter()
+                            .filter_map(|item| match item {
+                                syn::ImplItem::Fn(method) => Some(method.clone()),
+                                _ => None,
+                            })
+                            .collect(),
+                        explicit: item.attrs.iter().any(is_expose_attribute),
+                    });
                 }
             }
             Item::Use(item) if visible && reaches(&item.vis, depth) => {

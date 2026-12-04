@@ -202,6 +202,14 @@ pub struct RelationHandle {
     pub exists: Box<dyn Fn(Option<laravel::db::Condition>) -> laravel::db::Condition + Send + Sync>,
 }
 
+/// Runs the model's factory: how many records (one when `None`), the states to apply, and values
+/// for columns.
+pub(crate) type FactoryFn = fn(Option<usize>, Vec<String>, Map<String, Json>) -> Future<Vec<Json>>;
+
+/// Calls a model method by name with its arguments, on the record with the given key or, without
+/// one, on the model. Returns the method's value and, for a record, the record afterwards.
+pub(crate) type CallFn = fn(laravel::Application, Option<Json>, String, Vec<Json>) -> Future<(Json, Option<Json>)>;
+
 /// One model's operations, as plain function pointers, so the session can hold every model in
 /// one list.
 #[doc(hidden)]
@@ -219,7 +227,7 @@ pub struct ModelOps {
     pub(crate) columns: &'static [&'static str],
     pub(crate) has_factory: bool,
     pub(crate) factory_states: &'static [&'static str],
-    pub(crate) factory: fn(Option<usize>, Vec<String>, Map<String, Json>) -> Future<Vec<Json>>,
+    pub(crate) factory: FactoryFn,
     pub(crate) condition_scopes: &'static [&'static str],
     pub(crate) builder_scopes: &'static [&'static str],
     pub(crate) condition_scope: fn(&str) -> Option<laravel::db::Condition>,
@@ -235,7 +243,7 @@ pub struct ModelOps {
     pub(crate) authenticatable: fn() -> bool,
     pub(crate) acting_as: fn(laravel::testing::TestRequest, Json) -> Future<laravel::testing::TestRequest>,
     pub(crate) methods: &'static [ModelMethod],
-    pub(crate) call: fn(laravel::Application, Option<Json>, String, Vec<Json>) -> Future<(Json, Option<Json>)>,
+    pub(crate) call: CallFn,
 }
 
 impl std::fmt::Debug for ModelOps {
@@ -652,7 +660,6 @@ pub mod support {
     }
 
     /// The error for an `#[embed]` field, which scripts set column by column through the table.
-    #[must_use]
     pub fn embedded(model: &str, field: &str) -> laravel::Error {
         laravel::Error::msg(format!(
             "`{model}.{field}` is an embedded value, which prybox can't build from a script"
@@ -775,7 +782,6 @@ pub mod support {
     }
 
     /// The error for a column the model doesn't have.
-    #[must_use]
     pub fn unknown_column(model: &str, column: &str, columns: &[&str]) -> laravel::Error {
         laravel::Error::msg(format!(
             "`{model}` has no column `{column}`. Its columns: {}",
@@ -784,7 +790,6 @@ pub mod support {
     }
 
     /// The error for a factory state the model's factory doesn't have.
-    #[must_use]
     pub fn unknown_state(model: &str, state: &str, states: &[&str]) -> laravel::Error {
         let known = if states.is_empty() {
             "none".to_owned()
@@ -797,7 +802,6 @@ pub mod support {
     }
 
     /// The error for a relation the model doesn't have.
-    #[must_use]
     pub fn unknown_relation(model: &str, relation: &str) -> laravel::Error {
         laravel::Error::msg(format!("`{model}` has no relation `{relation}`"))
     }

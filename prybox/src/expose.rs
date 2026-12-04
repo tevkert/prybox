@@ -454,6 +454,8 @@ pub mod support {
 
     /// Errors that convert, as `?` would: called as `(&&Failure::new(e)).into_error()`.
     pub trait FailInto {
+        // By reference, so method lookup picks the most specific impl; generated code calls it.
+        #[allow(clippy::wrong_self_convention)]
         fn into_error(&self) -> laravel::Error;
     }
 
@@ -465,6 +467,8 @@ pub mod support {
 
     /// Errors that only display.
     pub trait FailDisplay {
+        // By reference, so method lookup picks the most specific impl; generated code calls it.
+        #[allow(clippy::wrong_self_convention)]
         fn into_error(&self) -> laravel::Error;
     }
 
@@ -476,6 +480,8 @@ pub mod support {
 
     /// Any other error.
     pub trait FailFallback {
+        // By reference, so method lookup picks the most specific impl; generated code calls it.
+        #[allow(clippy::wrong_self_convention)]
         fn into_error(&self) -> laravel::Error;
     }
 
