@@ -2,6 +2,8 @@
 
 prybox is an interactive REPL and production scripting console for [Laravel for Rust](https://github.com/laravel/rust-framework). It fills the role `php artisan tinker` plays for PHP Laravel: you run JavaScript on an embedded QuickJS engine inside your application's compiled binary, with no Rust compiler on the server. Use it at a terminal to inspect data and run app code, or run it headless from scripts and coding agents.
 
+![A prybox session: completing a table name, a query shown as a table, a delete refused in read-only mode, and a headless run with JSON output](https://raw.githubusercontent.com/tevkert/prybox/main/docs/demo.gif)
+
 ```text
 $ cargo pry
 prybox 0.2.0 · Laravel for Rust 0.2.0 · local · SQLite
